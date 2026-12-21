@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sensors_plus/sensors_plus.dart';
 import 'package:tabletop_siege/services/aim_service.dart';
 import 'package:tabletop_siege/services/clap_service.dart';
 
@@ -80,8 +82,13 @@ void main() {
     });
 
     test('AimService toggleMode switches between GYRO and DRAG', () {
-      final AimService aim = AimService();
-      addTearDown(aim.dispose);
+      final StreamController<GyroscopeEvent> controller =
+          StreamController<GyroscopeEvent>.broadcast();
+      final AimService aim = AimService(gyroscopeStream: controller.stream);
+      addTearDown(() {
+        aim.dispose();
+        controller.close();
+      });
 
       expect(aim.mode, AimMode.gyro);
       aim.toggleMode();
