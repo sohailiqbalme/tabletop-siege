@@ -55,8 +55,11 @@ class _StartScreenState extends State<StartScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 8,
+                      runSpacing: 4,
                       children: [
                         Text(
                           widget.controlModeLabel,
@@ -66,8 +69,7 @@ class _StartScreenState extends State<StartScreen> {
                             color: Color(0xff34ffa0),
                           ),
                         ),
-                        if (_profile != null) ...[
-                          const SizedBox(width: 8),
+                        if (_profile != null)
                           GestureDetector(
                             onTap: () => Navigator.push(
                               context,
@@ -94,7 +96,6 @@ class _StartScreenState extends State<StartScreen> {
                               ),
                             ),
                           ),
-                        ],
                       ],
                     ),
                     const SizedBox(height: 4),
@@ -192,54 +193,44 @@ class _StartScreenState extends State<StartScreen> {
                       ),
                     ),
                     const SizedBox(height: 6),
-                    Row(
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 8,
+                      runSpacing: 6,
                       children: [
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: () => openRoom(true, duel: true),
-                            icon: const Icon(Icons.flash_on, size: 18),
-                            label: const Text('1v1 Duel'),
-                          ),
+                        OutlinedButton.icon(
+                          onPressed: () => openRoom(true, duel: true),
+                          icon: const Icon(Icons.flash_on, size: 18),
+                          label: const Text('1v1 Duel'),
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: () => openRoom(true),
-                            icon: const Icon(Icons.wifi_tethering, size: 18),
-                            label: const Text('Create room'),
-                          ),
+                        OutlinedButton.icon(
+                          onPressed: () => openRoom(true),
+                          icon: const Icon(Icons.wifi_tethering, size: 18),
+                          label: const Text('Create room'),
                         ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: () => openRoom(false),
-                            icon: const Icon(Icons.radar, size: 18),
-                            label: const Text('Join room'),
-                          ),
+                        OutlinedButton.icon(
+                          onPressed: () => openRoom(false),
+                          icon: const Icon(Icons.radar, size: 18),
+                          label: const Text('Join room'),
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: () => Navigator.push(
-                              context,
-                              MaterialPageRoute<void>(
-                                builder: (_) =>
-                                    const GameScreen(practice: true),
-                              ),
+                        OutlinedButton.icon(
+                          onPressed: () => Navigator.push(
+                            context,
+                            MaterialPageRoute<void>(
+                              builder: (_) =>
+                                  const GameScreen(practice: true),
                             ),
-                            icon: const Icon(Icons.timer, size: 18),
-                            label: const Text('Training'),
                           ),
+                          icon: const Icon(Icons.timer, size: 18),
+                          label: const Text('Training'),
                         ),
                       ],
                     ),
                     const SizedBox(height: 4),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 8,
+                      runSpacing: 2,
                       children: [
                         TextButton.icon(
                           onPressed: () => Navigator.push(
