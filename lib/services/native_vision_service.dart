@@ -160,6 +160,9 @@ class NativeVisionService {
 
   static const int alphaPlayerTagId = 0;
   static const int bravoPlayerTagId = 1;
+  static const int charliePlayerTagId = 2;
+  static const int deltaPlayerTagId = 3;
+  static const List<int> playerTagIds = [0, 1, 2, 3];
   static const int arenaAnchorTagId = 10;
   static const int coverLeftTagId = 20;
   static const int coverRightTagId = 21;
@@ -199,6 +202,16 @@ class NativeVisionService {
           role: MarkerRole.player,
           label: 'Bravo Player',
           ownerPlayerId: 1))
+      ..register(VisualMarker(
+          id: charliePlayerTagId,
+          role: MarkerRole.player,
+          label: 'Charlie Player',
+          ownerPlayerId: 2))
+      ..register(VisualMarker(
+          id: deltaPlayerTagId,
+          role: MarkerRole.player,
+          label: 'Delta Player',
+          ownerPlayerId: 3))
       ..register(VisualMarker(
           id: arenaAnchorTagId,
           role: MarkerRole.anchor,
