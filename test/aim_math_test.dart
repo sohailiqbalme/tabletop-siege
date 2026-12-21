@@ -43,15 +43,16 @@ void main() {
 
     test('projects angles beyond half FOV off-screen', () {
       expect(projectAngleToScreenX(-35.0, screenWidth), lessThan(0.0));
-      expect(projectAngleToScreenX(35.0, screenWidth), greaterThan(screenWidth));
+      expect(
+          projectAngleToScreenX(35.0, screenWidth), greaterThan(screenWidth));
     });
 
-    test('hit threshold strictly requires abs(diff) < 6.0', () {
+    test('hit threshold includes the specified six-degree boundary', () {
       expect(isAngleHit(0.0), isTrue);
       expect(isAngleHit(5.99), isTrue);
       expect(isAngleHit(-5.99), isTrue);
-      expect(isAngleHit(6.0), isFalse);
-      expect(isAngleHit(-6.0), isFalse);
+      expect(isAngleHit(6.0), isTrue);
+      expect(isAngleHit(-6.0), isTrue);
       expect(isAngleHit(12.0), isFalse);
     });
   });

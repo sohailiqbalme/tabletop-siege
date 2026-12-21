@@ -1,126 +1,562 @@
+import "dart:ui" show ViewFocusEvent, ViewFocusState;
+import 'dart:async';
+import 'package:flutter/foundation.dart' show kProfileMode;
+import '../services/profile.dart';
+import 'dart:math';
 import 'package:camera/camera.dart';
 import 'package:flame/game.dart';
-import 'package:flutter/material.dart';
-
+import 'package:material_ui/material_ui.dart' hide Simulation;
+import 'package:permission_handler/permission_handler.dart';
+import '../game/enemy.dart';
 import '../game/siege_game.dart';
+import '../game/simulation.dart';
 import '../services/aim_service.dart';
 import '../services/camera_service.dart';
 import '../services/clap_service.dart';
+import '../services/settings.dart';
 
-/// Main gameplay screen composed of a 3-layer Stack:
-/// [1] Rear CameraPreview (or tactical grid fallback)
-/// [2] Transparent Flame GameWidget
-/// [3] Lightweight HUD and thumb controls
 class GameScreen extends StatefulWidget {
-  const GameScreen({super.key});
-
+  const GameScreen(
+      {super.key,
+      this.practice = false,
+      this.calibration = false,
+      this.match,
+      this.aim});
+  final bool practice, calibration;
+  final MatchPort? match;
+  final AimService? aim;
   @override
   State<GameScreen> createState() => _GameScreenState();
 }
 
 class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
-  late final CameraService _cameraService;
-  late final AimService _aimService;
-  late final ClapService _clapService;
-  late final SiegeGame _game;
-
-  bool _navigatedOut = false;
-
+  final prefs = Settings.current;
+  final profile = kProfileMode ? CombatProfile() : null;
+  final camera = CameraService();
+  final clap = ClapService();
+  final timer = Stopwatch()..start();
+  late final clock = FixedClock(() => timer.elapsedMicroseconds);
+  late final local =
+      Simulation(seed: Random().nextInt(1 << 30), practice: widget.practice);
+  late final world = widget.match?.view ?? local;
+  late final aim = widget.aim ??
+      AimService(sensitivity: prefs.sensitivity, invert: prefs.invert);
+  late final game =
+      SiegeGame(aim, world, interpolate: widget.match?.interpolate);
+  final hud = ValueNotifier(GameHudState.initial);
+  final held = ValueNotifier(false);
+  Timer? driver;
+  int? drag;
+  int nextFire = 0;
+  bool inactive = false, finished = false, centered = false;
+  late bool live = widget.match != null;
+  String hint = '';
+  Timer? cue;
+  String details = '';
+  int _lastTick = -1;
+  String? _connection;
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-
-    _cameraService = CameraService();
-    _aimService = AimService();
-    _clapService = ClapService();
-    _game = SiegeGame(
-      aimService: _aimService,
-      onGameOver: _handleGameOver,
-      onShieldConsumed: _clapService.markUsed,
-    );
-
-    _aimService.start();
-    _cameraService.initialize();
-    _clapService.start(onClap: _onNoiseShieldTrigger);
+    if (!live) {
+      world.enemies.first
+          .reset(type: EnemyType.drone, angle: 0, travelDuration: 30);
+      aim.calibrating = true;
+      local.effect =
+          (name, actor, e) => game.feedback(name, e?.angle ?? 0, e?.pitch ?? 0);
+    } else {
+      widget.match!.feedback = game.feedback;
+    }
+    aim.modeNotifier.addListener(_changed);
+    aim.select(prefs.mode);
+    aim.resume();
+    if (!prefs.arena) camera.initialize();
+    driver = Timer.periodic(const Duration(milliseconds: 16), (_) => _pump());
   }
 
-  void _onNoiseShieldTrigger() {
-    if (!mounted || _navigatedOut) return;
-    _game.activateShield();
+  void _changed() {
+    if (aim.mode == AimMode.drag && prefs.mode != AimMode.drag) {
+      prefs.mode = AimMode.drag;
+      prefs.save();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _cue('Gyro unavailable • Touch enabled');
+      });
+    }
   }
 
-  void _handleGameOver(GameResult result) {
-    if (!mounted || _navigatedOut) return;
-    _navigatedOut = true;
-    _clapService.pause();
-    _aimService.pause();
-    _cameraService.pause();
+  void _cue(String message) {
+    cue?.cancel();
+    setState(() => hint = message);
+    cue = Timer(const Duration(milliseconds: 1400), () {
+      if (mounted) setState(() => hint = '');
+    });
+  }
 
-    Navigator.of(context).pushReplacementNamed(
-      '/game_over',
-      arguments: result,
-    );
+  void _center() {
+    aim.recenter();
+    if (!centered) setState(() => centered = true);
+    _cue('Centered');
+  }
+
+  void _pump() {
+    if (finished || inactive || !live) return;
+    if (widget.match?.paused ?? false) {
+      profile?.setActive(false);
+      _cancel();
+      return;
+    }
+    profile?.setActive(!world.ended && world.nextWave == 0 && world.count > 0);
+    if (widget.match == null) clock.pump(local.step);
+    if (world.ended) {
+      _cancel();
+      finished = true;
+      if (widget.match != null) return;
+      game.feedback('end', 0, 0);
+      if (widget.practice) {
+        showDialog<void>(
+            context: context,
+            barrierDismissible: false,
+            builder: (ctx) => AlertDialog(
+                    title: const Text('Drill complete'),
+                    content: Text('${world.kills} hits in 20 seconds'),
+                    actions: [
+                      TextButton(
+                          onPressed: () => Navigator.pop(ctx),
+                          child: const Text('Done'))
+                    ])).then((_) {
+          if (mounted) Navigator.pop(context);
+        });
+      } else {
+        Navigator.pushReplacementNamed(context, '/game_over',
+            arguments: GameResult(
+                victory: world.hp > 0,
+                score: world.score,
+                waveReached: world.wave,
+                enemiesDefeated: world.kills));
+      }
+      return;
+    }
+    if (held.value && timer.elapsedMilliseconds >= nextFire) _fire();
+    final seconds = max(0, world.shieldUntil - world.tick);
+    final whole = (seconds / 30).ceil();
+    final old = hud.value;
+    if (old.score != world.score ||
+        old.baseHealth != world.hp ||
+        old.wave != world.wave ||
+        old.shieldSecondsLeft != whole ||
+        old.shieldUsed != (world.shieldUntil > 0)) {
+      hud.value = GameHudState(
+          score: world.score,
+          baseHealth: world.hp,
+          wave: world.wave,
+          totalWaves: 3,
+          shieldUsed: world.shieldUntil > 0,
+          shieldActive: seconds > 0,
+          shieldSecondsLeft: whole);
+    }
+    if (_lastTick == world.tick && _connection == widget.match?.connection) {
+      return;
+    }
+    _lastTick = world.tick;
+    _connection = widget.match?.connection;
+    final boss = world.carrier;
+    final warning = boss == null
+        ? ''
+        : boss.pulse - world.tick <= 60
+            ? '◆ PULSE ${((boss.pulse - world.tick) / 30).ceil()}s  •  Break armor!'
+            : boss.restore != 0
+                ? '◆ Armor returns in ${((boss.restore - world.tick) / 30).ceil()}s'
+                : '◆ Pulse in ${((boss.pulse - world.tick) / 30).ceil()}s';
+    final tutorial = world.nextWave > 0
+        ? 'Next wave in ${((world.nextWave - world.tick) / 30).ceil()}s'
+        : world.wave == 1 && world.kills == 1 && widget.match != null
+            ? 'Aim and tap MARK'
+            : '';
+    final line = warning.isNotEmpty
+        ? warning
+        : tutorial.isNotEmpty
+            ? tutorial
+            : widget.practice
+                ? '${world.left}s • ${world.kills} hits'
+                : '${world.left} left  ${widget.match?.connection ?? ''}';
+    if (line != details) setState(() => details = line);
+  }
+
+  void _fire() {
+    if (finished ||
+        inactive ||
+        timer.elapsedMilliseconds < nextFire ||
+        (widget.match?.paused ?? false)) {
+      return;
+    }
+    nextFire = timer.elapsedMilliseconds + 334;
+    game.muzzle();
+    if (!live) {
+      if (!centered) {
+        _cue('Tap Set center first');
+        return;
+      }
+      if (choose(world.enemies, aim.myAngle, aim.pitch) == null) return;
+      game.feedback('kill', 0, 0);
+      world.enemies.first.deactivate();
+      _cancel();
+      if (widget.calibration) {
+        finished = true;
+        Navigator.pop(context, true);
+        return;
+      }
+      if (!widget.practice && prefs.clap) clap.start(onClap: _shield);
+      setState(() => live = true);
+      clock.reset();
+      return;
+    }
+    if (widget.match != null) {
+      widget.match!.fire(aim.myAngle, aim.pitch);
+    } else {
+      local.fire(aim.myAngle, aim.pitch);
+    }
+  }
+
+  void _shield() {
+    if (!live || inactive) return;
+    if (widget.match != null) {
+      widget.match!.shield();
+    } else if (local.shield()) {
+      clap.markUsed();
+    }
+  }
+
+  void _cancel() {
+    held.value = false;
+    drag = null;
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (_navigatedOut) return;
-    if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.inactive) {
-      _game.pauseGameplay();
-      _aimService.pause();
-      _clapService.pause();
-      _cameraService.pause();
-    } else if (state == AppLifecycleState.resumed) {
-      _cameraService.resume();
-      _aimService.resume();
-      _clapService.resume();
-      _game.resumeGameplay();
+    if (state != AppLifecycleState.resumed) {
+      profile?.setActive(false);
+      inactive = true;
+      _cancel();
+      camera.pause();
+      aim.pause();
+      clap.pause();
+      game.pauseEngine();
+    } else if (inactive && !finished) {
+      inactive = false;
+      clock.reset();
+      if (!prefs.arena) camera.resume();
+      aim.resume();
+      clap.resume();
+      game.resumeEngine();
     }
   }
 
   @override
+  void didChangeViewFocus(ViewFocusEvent event) {
+    if (event.state == ViewFocusState.unfocused) _cancel();
+  }
+
+  @override
   void dispose() {
+    profile?.finish();
+    driver?.cancel();
+    cue?.cancel();
     WidgetsBinding.instance.removeObserver(this);
-    _clapService.dispose();
-    _aimService.dispose();
-    _cameraService.dispose();
+    widget.match?.feedback = null;
+    aim.modeNotifier.removeListener(_changed);
+    if (widget.aim == null) {
+      aim.dispose();
+    } else if (!finished || !widget.calibration) {
+      aim.pause();
+    }
+    camera.dispose();
+    clap.dispose();
+    game.closeSounds();
+    hud.dispose();
+    held.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final width = MediaQuery.sizeOf(context).width;
     return Scaffold(
-      backgroundColor: const Color(0xFF0A111D),
-      body: Stack(
-        fit: StackFit.expand,
-        children: <Widget>[
-          // Layer 1: Camera feed or clean dark tactical grid fallback.
-          _CameraBackgroundLayer(cameraService: _cameraService),
-
-          // Layer 2: Transparent Flame engine with drag-to-aim input.
-          GestureDetector(
-            behavior: HitTestBehavior.translucent,
-            onHorizontalDragUpdate: (DragUpdateDetails details) {
-              _game.handleHorizontalDrag(details.delta.dx);
-            },
-            child: GameWidget<SiegeGame>(game: _game),
-          ),
-
-          // Layer 3: Lightweight tactical HUD & controls.
-          GameHudOverlay(
-            hudStateListenable: _game.hudStateNotifier,
-            aimModeListenable: _aimService.modeNotifier,
-            onToggleAimMode: _aimService.toggleMode,
-            onFire: _game.fire,
-            onRecenter: _game.recenter,
-            onShield: _game.activateShield,
-          ),
-        ],
-      ),
-    );
+        body: Stack(fit: StackFit.expand, children: [
+      _CameraBackgroundLayer(cameraService: camera),
+      Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (e) => drag ??= e.pointer,
+          onPointerMove: (e) {
+            if (drag == e.pointer) {
+              aim.addDragDelta(e.delta.dx, width, e.delta.dy);
+            }
+          },
+          onPointerUp: (e) {
+            if (drag == e.pointer) drag = null;
+          },
+          onPointerCancel: (e) {
+            if (drag == e.pointer) drag = null;
+          },
+          child: GameWidget(game: game)),
+      GameHudOverlay(
+          hudStateListenable: hud,
+          aimModeListenable: aim.modeNotifier,
+          onToggleAimMode: () {
+            prefs.mode =
+                aim.mode == AimMode.drag ? AimMode.hybrid : AimMode.drag;
+            aim.select(prefs.mode);
+            prefs.save();
+          },
+          onFire: _fire,
+          onShield: _shield,
+          onRecenter: _center,
+          held: held,
+          details: details,
+          onMark: widget.match == null
+              ? null
+              : () {
+                  final e = choose(world.enemies, aim.myAngle, aim.pitch);
+                  if (e != null) widget.match!.mark(e.id);
+                }),
+      if (!live)
+        SafeArea(
+            child: Align(
+                alignment: const Alignment(0, -.48),
+                child: ValueListenableBuilder(
+                    valueListenable: camera.statusNotifier,
+                    builder: (context, status, _) => Container(
+                        margin: const EdgeInsets.symmetric(horizontal: 12),
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                            color: const Color(0xf00b1220),
+                            borderRadius: BorderRadius.circular(14)),
+                        child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                                maxHeight:
+                                    MediaQuery.sizeOf(context).height * .24),
+                            child: SingleChildScrollView(
+                                child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                  Text(
+                                      centered
+                                          ? 'Aim at the drone and fire'
+                                          : 'Face the same way. Center a bottle on the table.',
+                                      textAlign: TextAlign.center),
+                                  if (!centered)
+                                    FilledButton(
+                                        onPressed: _center,
+                                        child: const Text('Set center')),
+                                  if (!prefs.arena &&
+                                      (status == CameraStatus.denied ||
+                                          status == CameraStatus.unavailable))
+                                    Wrap(children: [
+                                      TextButton(
+                                          onPressed: camera.initialize,
+                                          child: const Text('Retry')),
+                                      const TextButton(
+                                          onPressed: openAppSettings,
+                                          child: Text('Android settings')),
+                                      TextButton(
+                                          onPressed: () {
+                                            setState(() => prefs.arena = true);
+                                            camera.pause();
+                                          },
+                                          child: const Text('Use grid'))
+                                    ])
+                                ]))))))),
+      SafeArea(
+          child: Align(
+              alignment: const Alignment(0, .52),
+              child: IgnorePointer(
+                  child: ValueListenableBuilder(
+                      valueListenable: camera.statusNotifier,
+                      builder: (_, status, child) => ColoredBox(
+                          color: const Color(0xd00b1220),
+                          child: Text(hint.isNotEmpty
+                              ? hint
+                              : status == CameraStatus.ready
+                                  ? ' LIVE CAMERA '
+                                  : ' GRID ARENA ')))))),
+    ]));
   }
+}
+
+class GameHudOverlay extends StatelessWidget {
+  const GameHudOverlay(
+      {super.key,
+      required this.hudStateListenable,
+      required this.aimModeListenable,
+      required this.onToggleAimMode,
+      required this.onFire,
+      required this.onRecenter,
+      required this.onShield,
+      this.held,
+      this.onMark,
+      this.details = ''});
+  final ValueNotifier<GameHudState> hudStateListenable;
+  final ValueNotifier<AimMode> aimModeListenable;
+  final ValueNotifier<bool>? held;
+  final VoidCallback onToggleAimMode, onFire, onRecenter, onShield;
+  final VoidCallback? onMark;
+  final String details;
+  @override
+  Widget build(BuildContext context) => SafeArea(
+      child: ValueListenableBuilder(
+          valueListenable: hudStateListenable,
+          builder: (_, h, child) => Column(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    ColoredBox(
+                        color: const Color(0xea0b1220),
+                        child: Column(children: [
+                          Row(children: [
+                            const SizedBox(width: 8),
+                            const Icon(Icons.shield,
+                                color: Color(0xff34ffa0), size: 18),
+                            Expanded(
+                                child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Text('${h.baseHealth}'))),
+                            Expanded(
+                                flex: 3,
+                                child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Column(children: [
+                                      Text('WAVE ${h.wave}/3'),
+                                      Text('SCORE ${h.score}')
+                                    ]))),
+                            ValueListenableBuilder(
+                                valueListenable: aimModeListenable,
+                                builder: (_, mode, child) => SizedBox(
+                                    width: 78,
+                                    height: 48,
+                                    child: TextButton(
+                                        onPressed: onToggleAimMode,
+                                        child: FittedBox(
+                                            child: Text(
+                                                mode.name.toUpperCase()))))),
+                            const _Sound(),
+                          ]),
+                          LinearProgressIndicator(
+                              value: h.baseHealth / 100,
+                              color: h.baseHealth > 25
+                                  ? const Color(0xff34ffa0)
+                                  : Colors.red),
+                          if (details.isNotEmpty)
+                            FittedBox(
+                                fit: BoxFit.scaleDown, child: Text(details)),
+                          if (h.shieldActive)
+                            FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                    'SHIELD ACTIVE • ${h.shieldSecondsLeft}s'))
+                        ])),
+                    Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Row(
+                            textDirection: Settings.current.mirror
+                                ? TextDirection.rtl
+                                : TextDirection.ltr,
+                            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                            children: [
+                              Expanded(
+                                  child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                    _SecondaryActionButton(
+                                        label: 'RECENTER',
+                                        icon: Icons.my_location,
+                                        enabled: true,
+                                        onPressed: onRecenter),
+                                    _SecondaryActionButton(
+                                        label: h.shieldActive
+                                            ? 'ON'
+                                            : h.shieldUsed
+                                                ? 'USED'
+                                                : 'SHIELD',
+                                        icon: Icons.shield,
+                                        enabled: !h.shieldUsed,
+                                        onPressed:
+                                            h.shieldUsed ? null : onShield),
+                                  ])),
+                              const Spacer(),
+                              Expanded(
+                                  child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                    if (onMark != null)
+                                      _SecondaryActionButton(
+                                          label: 'MARK',
+                                          icon: Icons.flag,
+                                          enabled: true,
+                                          onPressed: onMark),
+                                    _Fire(onFire, held)
+                                  ])),
+                            ]))
+                  ])));
+}
+
+class _Sound extends StatefulWidget {
+  const _Sound();
+  @override
+  State<_Sound> createState() => _SoundState();
+}
+
+class _SoundState extends State<_Sound> {
+  @override
+  Widget build(BuildContext context) => IconButton(
+      tooltip: 'Sound',
+      onPressed: () {
+        setState(() => Settings.current.sound = !Settings.current.sound);
+        Settings.current.save();
+      },
+      icon: Icon(Settings.current.sound ? Icons.volume_up : Icons.volume_off));
+}
+
+class _Fire extends StatefulWidget {
+  const _Fire(this.fire, this.held);
+  final VoidCallback fire;
+  final ValueNotifier<bool>? held;
+  @override
+  State<_Fire> createState() => _FireState();
+}
+
+class _FireState extends State<_Fire> {
+  int? pointer;
+  void release(PointerEvent e) {
+    if (pointer == e.pointer) {
+      pointer = null;
+      widget.held?.value = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+      button: true,
+      onTap: widget.fire,
+      child: Listener(
+          onPointerDown: (e) {
+            if (pointer != null && (widget.held?.value ?? true)) return;
+            pointer = e.pointer;
+            widget.held?.value = true;
+            widget.fire();
+          },
+          onPointerUp: release,
+          onPointerCancel: release,
+          child: Container(
+              width: 94,
+              height: 94,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                  color: const Color(0xffff4d2e),
+                  shape: BoxShape.circle,
+                  border: Border.all(color: Colors.white, width: 3)),
+              child: const FittedBox(
+                  child: Text('FIRE',
+                      style: TextStyle(
+                          fontWeight: FontWeight.w900, fontSize: 20))))));
 }
 
 class _CameraBackgroundLayer extends StatelessWidget {
@@ -184,7 +620,8 @@ class _ArenaGridPainter extends CustomPainter {
       ..strokeWidth = 1.0;
 
     final double horizonY = size.height * 0.48;
-    canvas.drawLine(Offset(0, horizonY), Offset(size.width, horizonY), gridPaint);
+    canvas.drawLine(
+        Offset(0, horizonY), Offset(size.width, horizonY), gridPaint);
 
     const double step = 40.0;
     for (double x = 0; x <= size.width; x += step) {
@@ -197,238 +634,6 @@ class _ArenaGridPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
-}
-
-/// Decoupled HUD widget for smooth rendering and easy widget testing.
-class GameHudOverlay extends StatelessWidget {
-  const GameHudOverlay({
-    super.key,
-    required this.hudStateListenable,
-    required this.aimModeListenable,
-    required this.onToggleAimMode,
-    required this.onFire,
-    required this.onRecenter,
-    required this.onShield,
-  });
-
-  final ValueNotifier<GameHudState> hudStateListenable;
-  final ValueNotifier<AimMode> aimModeListenable;
-  final VoidCallback onToggleAimMode;
-  final VoidCallback onFire;
-  final VoidCallback onRecenter;
-  final VoidCallback onShield;
-
-  @override
-  Widget build(BuildContext context) {
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        child: ValueListenableBuilder<GameHudState>(
-          valueListenable: hudStateListenable,
-          builder: (BuildContext context, GameHudState hud, Widget? child) {
-            final double healthRatio =
-                (hud.baseHealth / SiegeGame.initialBaseHealth).clamp(0.0, 1.0);
-            final Color healthColor = healthRatio > 0.5
-                ? const Color(0xFF4ADE80)
-                : (healthRatio > 0.25
-                    ? const Color(0xFFFACC15)
-                    : const Color(0xFFEF4444));
-
-            return Column(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: <Widget>[
-                Column(
-                  children: <Widget>[
-                    Row(
-                      children: <Widget>[
-                        // Wave badge
-                        _HudPill(
-                          child: Text(
-                            'WAVE ${hud.wave}/${hud.totalWaves}',
-                            style: const TextStyle(
-                              color: Color(0xFF34FFA0),
-                              fontSize: 13,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 0.8,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        // Score pill
-                        _HudPill(
-                          child: Text(
-                            'SCORE ${hud.score}',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 0.8,
-                            ),
-                          ),
-                        ),
-                        const Spacer(),
-                        // Aim mode badge (tappable toggle for GYRO / DRAG)
-                        ValueListenableBuilder<AimMode>(
-                          valueListenable: aimModeListenable,
-                          builder: (
-                            BuildContext context,
-                            AimMode mode,
-                            Widget? child,
-                          ) {
-                            final String label =
-                                mode == AimMode.gyro ? 'GYRO' : 'DRAG';
-                            return GestureDetector(
-                              onTap: onToggleAimMode,
-                              child: _HudPill(
-                                borderColor: mode == AimMode.gyro
-                                    ? const Color(0xFF38BDF8)
-                                    : const Color(0xFFFACC15),
-                                child: Text(
-                                  label,
-                                  style: TextStyle(
-                                    color: mode == AimMode.gyro
-                                        ? const Color(0xFF7DD3FC)
-                                        : const Color(0xFFFDE047),
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w800,
-                                    letterSpacing: 0.8,
-                                  ),
-                                ),
-                              ),
-                            );
-                          },
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    // Base health bar
-                    Row(
-                      children: <Widget>[
-                        const Text(
-                          'HP',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(6),
-                            child: LinearProgressIndicator(
-                              value: healthRatio,
-                              minHeight: 12,
-                              backgroundColor: const Color(0xB3111827),
-                              valueColor:
-                                  AlwaysStoppedAnimation<Color>(healthColor),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          '${hud.baseHealth}',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                      ],
-                    ),
-                    if (hud.shieldActive) ...<Widget>[
-                      const SizedBox(height: 8),
-                      _HudPill(
-                        borderColor: const Color(0xFF38BDF8),
-                        child: Text(
-                          'SHIELD ACTIVE • ${hud.shieldSecondsLeft}s',
-                          style: const TextStyle(
-                            color: Color(0xFF7DD3FC),
-                            fontSize: 12,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: 1.0,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-
-                // Bottom action controls
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: <Widget>[
-                    _SecondaryActionButton(
-                      label: 'RECENTER',
-                      icon: Icons.my_location,
-                      enabled: true,
-                      onPressed: onRecenter,
-                    ),
-                    SizedBox(
-                      width: 108,
-                      height: 108,
-                      child: ElevatedButton(
-                        onPressed: onFire,
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFFFF4D2E),
-                          foregroundColor: Colors.white,
-                          shape: const CircleBorder(
-                            side: BorderSide(color: Colors.white, width: 3),
-                          ),
-                          padding: EdgeInsets.zero,
-                          elevation: 0,
-                        ),
-                        child: const Text(
-                          'FIRE',
-                          style: TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.w900,
-                            letterSpacing: 1.4,
-                          ),
-                        ),
-                      ),
-                    ),
-                    _SecondaryActionButton(
-                      label: hud.shieldActive
-                          ? 'ON'
-                          : (hud.shieldUsed ? 'USED' : 'SHIELD'),
-                      icon: Icons.shield,
-                      enabled: !hud.shieldUsed,
-                      onPressed: hud.shieldUsed ? null : onShield,
-                    ),
-                  ],
-                ),
-              ],
-            );
-          },
-        ),
-      ),
-    );
-  }
-}
-
-class _HudPill extends StatelessWidget {
-  const _HudPill({
-    required this.child,
-    this.borderColor = const Color(0x66FFFFFF),
-  });
-
-  final Widget child;
-  final Color borderColor;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
-        color: const Color(0xB80B1220),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: borderColor, width: 1.2),
-      ),
-      child: child,
-    );
-  }
 }
 
 class _SecondaryActionButton extends StatelessWidget {
@@ -452,18 +657,16 @@ class _SecondaryActionButton extends StatelessWidget {
       child: ElevatedButton(
         onPressed: onPressed,
         style: ElevatedButton.styleFrom(
-          backgroundColor: enabled
-              ? const Color(0xD6162238)
-              : const Color(0x80162238),
+          backgroundColor:
+              enabled ? const Color(0xD6162238) : const Color(0x80162238),
           foregroundColor: enabled ? Colors.white : const Color(0xFF64748B),
           disabledBackgroundColor: const Color(0x80162238),
           disabledForegroundColor: const Color(0xFF64748B),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(14),
             side: BorderSide(
-              color: enabled
-                  ? const Color(0xFF34FFA0)
-                  : const Color(0xFF334155),
+              color:
+                  enabled ? const Color(0xFF34FFA0) : const Color(0xFF334155),
               width: 1.4,
             ),
           ),

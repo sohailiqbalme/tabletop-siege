@@ -12,6 +12,7 @@ const double clapThresholdDb = 85.0;
 /// Silently disables itself if microphone permission is denied or unavailable.
 class ClapService {
   ClapService({
+    this.check,
     Permission Function()? microphonePermissionProvider,
     Stream<NoiseReading> Function()? noiseStreamFactory,
     this.thresholdDb = clapThresholdDb,
@@ -19,6 +20,7 @@ class ClapService {
             microphonePermissionProvider ?? (() => Permission.microphone),
         _noiseStreamFactory = noiseStreamFactory;
 
+  final Future<PermissionStatus> Function()? check;
   final Permission Function() _microphonePermissionProvider;
   final Stream<NoiseReading> Function()? _noiseStreamFactory;
   final double thresholdDb;
@@ -50,8 +52,8 @@ class ClapService {
 
     try {
       final Permission permission = _microphonePermissionProvider();
-      PermissionStatus status = await permission.status;
-      if (status.isDenied) {
+      PermissionStatus status = await (check?.call() ?? permission.status);
+      if (check == null && status.isDenied && !_disposed && !_paused) {
         status = await permission.request();
       }
       if (_disposed || _paused || _usedThisRound) return;
@@ -127,7 +129,7 @@ class ClapService {
     if (_disposed) return;
     _paused = false;
     if (!_usedThisRound && !_permissionDenied && _onClap != null) {
-      _startStream();
+      start(onClap: _onClap!);
     }
   }
 

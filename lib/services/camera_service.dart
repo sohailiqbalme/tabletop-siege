@@ -14,10 +14,12 @@ enum CameraStatus {
 /// lifecycle teardown for low-end Android hardware.
 class CameraService {
   CameraService({
+    this.check,
     Permission Function()? cameraPermissionProvider,
   }) : _cameraPermissionProvider =
             cameraPermissionProvider ?? (() => Permission.camera);
 
+  final Future<PermissionStatus> Function()? check;
   final Permission Function() _cameraPermissionProvider;
 
   final ValueNotifier<CameraStatus> statusNotifier =
@@ -33,7 +35,15 @@ class CameraService {
 
   /// Requests permission if needed and initializes the back camera at low
   /// resolution (with medium fallback) and audio disabled.
-  Future<void> initialize() async {
+  Future<void> _pending = Future.value();
+  Future<void> initialize() {
+    final ticket = ++_initEpoch;
+    return _pending = _pending.then((_) async {
+      if (ticket == _initEpoch && _controller == null) await _open();
+    });
+  }
+
+  Future<void> _open() async {
     if (_disposed || _paused) return;
     final int epoch = ++_initEpoch;
 
@@ -41,8 +51,11 @@ class CameraService {
 
     try {
       final Permission permission = _cameraPermissionProvider();
-      PermissionStatus permStatus = await permission.status;
-      if (permStatus.isDenied) {
+      PermissionStatus permStatus = await (check?.call() ?? permission.status);
+      if (check == null &&
+          permStatus.isDenied &&
+          !_disposed &&
+          epoch == _initEpoch) {
         permStatus = await permission.request();
       }
       if (_disposed || _paused || epoch != _initEpoch) return;
@@ -124,7 +137,9 @@ class CameraService {
 
   /// Releases camera hardware immediately when the app backgrounds.
   Future<void> pause() async {
+    if (_disposed) return;
     _paused = true;
+    statusNotifier.value = CameraStatus.initializing;
     _initEpoch++;
     final CameraController? old = _controller;
     _controller = null;

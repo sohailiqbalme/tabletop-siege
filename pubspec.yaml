@@ -9,6 +9,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  material_ui: ^1.1.0
   camera: ^0.11.0
   sensors_plus: ^6.1.1
   flame: ^1.22.0
@@ -17,6 +18,8 @@ dependencies:
   permission_handler: ^11.3.1
 
 dev_dependencies:
+  integration_test:
+    sdk: flutter
   flutter_test:
     sdk: flutter
   flutter_lints: ^5.0.0

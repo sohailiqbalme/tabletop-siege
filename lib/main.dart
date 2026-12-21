@@ -1,6 +1,7 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import 'services/settings.dart';
 import 'game/siege_game.dart';
 import 'screens/game_over_screen.dart';
 import 'screens/game_screen.dart';
@@ -11,6 +12,7 @@ Future<void> main() async {
   await SystemChrome.setPreferredOrientations(
     const <DeviceOrientation>[DeviceOrientation.portraitUp],
   );
+  await Settings.current.load();
   runApp(const TabletopSiegeApp());
 }
 

@@ -1,151 +1,119 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import 'settings_screen.dart';
+import 'room_screen.dart';
 
-/// Landing screen introducing Tabletop Siege within seconds.
 class StartScreen extends StatelessWidget {
-  const StartScreen({
-    super.key,
-    this.onPlay,
-    this.controlModeLabel = 'GYRO (AUTO DRAG FALLBACK)',
-  });
-
+  const StartScreen(
+      {super.key, this.onPlay, this.controlModeLabel = 'GYRO OR TOUCH'});
   final VoidCallback? onPlay;
   final String controlModeLabel;
-
   @override
   Widget build(BuildContext context) {
+    void room(bool create) => Navigator.push(context,
+        MaterialPageRoute<void>(builder: (_) => RoomScreen(create: create)));
     return Scaffold(
-      backgroundColor: const Color(0xFF0B1220),
-      body: Stack(
-        fit: StackFit.expand,
-        children: <Widget>[
-          const CustomPaint(painter: _TacticalGridPainter()),
-          SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: <Widget>[
-                  Align(
-                    alignment: Alignment.topCenter,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF162238),
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(color: const Color(0xFF34FFA0)),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          const Icon(
-                            Icons.screen_rotation,
-                            size: 16,
-                            color: Color(0xFF34FFA0),
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            controlModeLabel,
-                            style: const TextStyle(
-                              color: Color(0xFFD9FFE9),
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: 1.0,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      SizedBox(
-                        width: 128,
-                        height: 128,
-                        child: Stack(
-                          alignment: Alignment.center,
-                          children: <Widget>[
-                            Image.asset(
-                              'assets/images/crosshair.png',
-                              width: 128,
-                              height: 128,
-                            ),
-                            Image.asset(
-                              'assets/images/drone.png',
-                              width: 78,
-                              height: 78,
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 20),
-                      const Text(
-                        'TABLETOP SIEGE',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 32,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: 2.5,
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      const Text(
-                        'Aim at incoming drones & tanks, then tap FIRE.',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          color: Color(0xFFCBD5E1),
-                          fontSize: 15,
-                          height: 1.4,
-                        ),
-                      ),
-                    ],
-                  ),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      ElevatedButton(
-                        onPressed: onPlay ??
-                            () => Navigator.of(context).pushReplacementNamed('/game'),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF34FFA0),
-                          foregroundColor: const Color(0xFF07131A),
-                          padding: const EdgeInsets.symmetric(vertical: 18),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                        ),
-                        child: const Text(
-                          'PLAY',
-                          style: TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.w900,
-                            letterSpacing: 2.0,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      const Text(
-                        '3 Waves • Offline • Drag anytime to aim',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          color: Color(0xFF94A3B8),
-                          fontSize: 12,
-                          letterSpacing: 0.6,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
+        body: CustomPaint(
+            painter: const _TacticalGridPainter(),
+            child: SafeArea(
+                child: Center(
+                    child: SingleChildScrollView(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 24, vertical: 16),
+                        child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 400),
+                            child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  const Text('TABLETOP SIEGE',
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                          fontSize: 30,
+                                          fontWeight: FontWeight.w900,
+                                          letterSpacing: 1.7)),
+                                  Text(controlModeLabel,
+                                      textAlign: TextAlign.center,
+                                      style: const TextStyle(
+                                          letterSpacing: 2,
+                                          color: Color(0xff34ffa0))),
+                                  SizedBox(
+                                      height: 160,
+                                      child: Stack(children: [
+                                        Positioned.fill(
+                                            child: DecoratedBox(
+                                                decoration: BoxDecoration(
+                                                    gradient:
+                                                        const LinearGradient(
+                                                            begin: Alignment
+                                                                .topCenter,
+                                                            end: Alignment
+                                                                .bottomCenter,
+                                                            colors: [
+                                                          Color(0x000b1220),
+                                                          Color(0xaa234659)
+                                                        ]),
+                                                    border:
+                                                        Border.all(
+                                                            color: const Color(
+                                                                0x334beaff),
+                                                            width: 3),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                            18)))),
+                                        Align(
+                                            alignment: const Alignment(-.68, 1),
+                                            child: Image.asset(
+                                                'assets/images/tank.png',
+                                                height: 130)),
+                                        Align(
+                                            alignment:
+                                                const Alignment(.63, -.8),
+                                            child: Image.asset(
+                                                'assets/images/drone.png',
+                                                height: 94)),
+                                      ])),
+                                  const SizedBox(height: 14),
+                                  const Text(
+                                      'Quick solo • Defend your base through 3 waves',
+                                      textAlign: TextAlign.center),
+                                  const SizedBox(height: 8),
+                                  FilledButton(
+                                      style: FilledButton.styleFrom(
+                                          backgroundColor:
+                                              const Color(0xff34ffa0),
+                                          foregroundColor:
+                                              const Color(0xff07131a),
+                                          minimumSize: const Size(48, 58)),
+                                      onPressed: onPlay ??
+                                          () => Navigator.pushNamed(
+                                              context, '/game'),
+                                      child: const Text('PLAY',
+                                          style: TextStyle(
+                                              fontSize: 20,
+                                              fontWeight: FontWeight.w900,
+                                              letterSpacing: 2))),
+                                  const SizedBox(height: 14),
+                                  const Text('SQUAD DEFENSE   /   LOCAL WI-FI',
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                          letterSpacing: 1.4,
+                                          color: Color(0xffadd3ef))),
+                                  OutlinedButton.icon(
+                                      onPressed: () => room(true),
+                                      icon: const Icon(Icons.wifi_tethering),
+                                      label: const Text('Create room')),
+                                  OutlinedButton.icon(
+                                      onPressed: () => room(false),
+                                      icon: const Icon(Icons.radar),
+                                      label: const Text('Join room')),
+                                  TextButton.icon(
+                                      onPressed: () => Navigator.push(
+                                          context,
+                                          MaterialPageRoute<void>(
+                                              builder: (_) =>
+                                                  const SettingsScreen())),
+                                      icon: const Icon(Icons.tune),
+                                      label: const Text('Settings & practice'))
+                                ])))))));
   }
 }
 

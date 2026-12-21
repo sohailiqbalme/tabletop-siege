@@ -1,92 +1,68 @@
 # Tabletop Siege
 
-Lightweight **AR-Lite** defense game built with Flutter & Flame for low-end Android phones (API 24+, 2 GB RAM+, offline, no ARCore or 3D models).
+Portrait camera and touch defense for Android 7+ (API 24). **Classic solo** runs offline. **Squad Defense** connects two to four phones on a trusted private network. Four-player support is experimental. See [acceptance results](docs/implementation_status.md) and [wire protocol](docs/protocol.md). Android package and device acceptance are pending.
 
-## Architecture Summary
+## Play
 
-```text
-lib/
-  main.dart                    # Portrait lock, dark tactical theme, named routes
-  screens/
-    start_screen.dart          # Title, 1-line how-to-play, control mode badge, PLAY button
-    game_screen.dart           # 3-layer Stack: [1] CameraPreview/Grid -> [2] Flame -> [3] HUD
-    game_over_screen.dart      # Victory/Defeat summary, score, wave reached, Restart & Home
-  game/
-    siege_game.dart            # Transparent FlameGame, pooled enemies & explosions, fire/shield logic
-    enemy.dart                 # Reusable Enemy entity (Drone / Tank), pooling reset(), projection
-    wave_manager.dart          # 3-wave progression, max 6 active cap, speed scaling, win state
-  services/
-    camera_service.dart        # Low-res rear camera (medium fallback), enableAudio: false, lifecycle
-    aim_service.dart           # Gyro (gameInterval) + horizontal drag fallback + recenter()
-    clap_service.dart          # NoiseMeter clap shield (>= 85 dB, 1x/round, silent mic denial)
-assets/
-  images/                      # 256x256 transparent PNGs (drone, tank, crosshair, explosion)
-  audio/                       # Mono 16-bit PCM WAVs (fire, hit, game_over)
-tools/
-  generate_assets.py           # Zero-dependency stdlib asset & launcher icon generator
-test/
-  aim_math_test.dart           # Angle wrapping, FOV projection, hit zone, drag/gyro/clap math
-  wave_manager_test.dart       # Wave progression, speed scaling, max-6 cap, reset
-  enemy_logic_test.dart        # HP, damage, scoring, pooling reset, off-screen checks
-  widget_test.dart             # StartScreen, GameOverScreen, GameHudOverlay tests
-```
+- Choose **Settings & practice** to select Auto, Gyro, Touch or Gyro + touch. Set sensitivity (0.5–2×), vertical inversion, left-handed Fire, sound, vibration and graphics. Low graphics is the default. The practice timer starts after calibration.
+- Tap **Play** for solo. Face a stationary object, tap **Set center** and fire at the practice drone. Swipe left to look right and down to look up. Hold Fire while dragging with another finger. Recenter affects only your own view. On a phone without a gyro, hold still and swipe. Turning alone cannot anchor targets. The shared arena uses virtual bearings and each preview is local.
+- Solo starts with 100 HP. Clear 6, 8 and 10 enemies. Drones take one hit and tanks take three, worth 10 and 30 points. Shield freezes attackers for four seconds once per round. Optional clap activation uses the microphone only after opt-in. Restart from the results screen.
 
-## Key Engineering Decisions
+## Squad Defense
 
-- **Project root layout:** Created directly inside the workspace root (`lib/`, `android/`, `assets/`, `test/`) rather than nested in an extra `tabletop_siege/` subfolder.
-- **Self-contained assets:** Generated via `tools/generate_assets.py` using only Python stdlib (`struct`, `zlib`, `wave`, `math`) with 2x supersampled anti-aliasing. Also generates Android `mipmap-*` launcher icons.
-- **No deprecation churn:** Uses explicit `Color(0xAARRGGBB)` / `Color.fromARGB(...)` instead of `withOpacity`/`withValues`, keeping compatibility across Flutter 3.24+ through current releases with zero analyzer warnings.
-- **Zero-allocation loop:** `SiegeGame` pre-allocates 6 `Enemy` slots, 8 explosion slots, draw-order index array, `Paint` instances, and `Path` scratch objects. No heap allocations inside `update()` or `render()` except immutable `GameHudState` emissions on discrete value changes.
-- **Noise Shield behavior:** Freezes approaching threats and blocks base damage for `4.0` seconds (1x per round). Triggered either by a loud clap (`maxDecibel >= 85 dB`) or the manual **SHIELD** HUD button.
-- **Fallback-first design:**
-  - Camera denied/unavailable -> dark tactical grid arena, 100% playable.
-  - Gyroscope missing/error -> automatic fallback to `DRAG` mode; horizontal drag works in both modes. Also auto-falls back if no gyro sample arrives within 2 seconds.
-  - Microphone denied/error -> clap listener disables silently; manual **SHIELD** button remains usable.
-- **Opening shot tuning:** The first Drone in Wave 1 spawns within `±16°` of center so a first-time player understands aiming and lands a hit within 5 seconds.
-- **Android release config:** `minSdk = 24`, Java/Kotlin target `17`, `isMinifyEnabled = true`, `isShrinkResources = true`, portrait lock, all hardware `<uses-feature>` marked `required="false"`. Note: release `signingConfig` currently points to `debug` for local APK testing; configure a release keystore before Play Store publication.
+1. Connect all phones to the same private Wi-Fi or join the host's hotspot in Android settings. Mobile data can stay off. The transport is unencrypted. Anyone on an untrusted network might observe traffic including room codes. No accounts, public servers, shared video or voice.
+2. Choose **Create room**, select the host's local IPv4 address and give friends the six digits. Guests select **Join room**, choose a listing or enter the IP, choose a call sign and enter the code. The host admits each guest.
+3. Sit facing the same way. Each player chooses controls, taps **Test aim**, centers the same object, hits the practice drone and taps **Ready**. The host starts the countdown, locking the roster.
+4. Triangles indicate scouts or flashing interceptors, squares indicate tanks and diamonds indicate the carrier. Follow the bearing strip and closest threat arrow. Hold Fire for up to three shots/s. Mark highlights the target for three seconds. A teammate hitting armor within two seconds breaks it for five points. Four hits from one player also work. During wave 3 break armor during the pulse warning to cancel the attack. Carrier armor returns in five seconds. Squad Shield blocks damage for four seconds once per match. Enemies still disappear on impact.
+5. The host can reopen the lobby with **Rematch**. Test aim and ready up again. Leave with Android Back or **Leave**. Guest slots are reserved for 15 seconds after a dropped connection. The host pauses on app switch and resumes with a countdown. There is no host migration.
 
-## Commands
+## Permissions and troubleshooting
 
-Regenerate assets (optional):
-```bash
-python3 tools/generate_assets.py
-```
+Camera is optional. Retry or open Android settings from calibration, or use the grid. The low-resolution preview has audio disabled. No frames are analyzed or recorded. Microphone denial leaves manual Shield available. Squad never starts clap detection. If motion samples stop, aim falls back to touch. Turning on Touch avoids sensor sampling entirely.
 
-Fetch dependencies, analyze, test, and build split release APKs:
-```bash
+Target SDK 36 uses INTERNET for LAN sockets. Before moving to target 37, implement and test [ACCESS_LOCAL_NETWORK](https://developer.android.com/privacy-and-security/local-network-permission) at runtime. If discovery fails, allow UDP 42820 and TCP 42821 on the private network. Check the Wi-Fi address against the host display, disable network isolation or try a different private hotspot. Direct IP cannot bypass isolation. If a room is full or locked wait for the next lobby. After five bad codes wait 30 seconds.
+
+## Build and verify
+
+Use Flutter 3.50.3 and Dart 3.14.3 with Android command-line tools, platform tools and the SDK on PATH. Set ANDROID_HOME and JAVA_HOME. The app targets Java 17 bytecode. Local checks used JDK 17. The CI workflow uses JDK 21 for Android lint. The wrapper selects Gradle 9.5.0, AGP 9.3.1 and Kotlin 2.4.20. The lockfile requires Flutter ≥3.47 and Dart ≥3.13. The official material_ui package replaces deprecated Flutter Material imports. Settings use Android preferences through a platform channel. No networking framework is required.
+
+The SDK owner must review and accept applicable licenses before installing missing packages. Allow space for the NDK and Gradle intermediates.
+
+```sh
+sdkmanager --licenses
+sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+flutter doctor -v
 flutter pub get
 flutter analyze
-flutter test
+flutter test --reporter expanded
+dart run tools/soak.dart 600
+flutter build apk --debug
 flutter build apk --release --split-per-abi
+python3 tools/apk_report.py
+flutter build apk --release --analyze-size --target-platform android-arm64
 ```
 
-Check APK sizes (target `< 40 MB` per ABI):
-```bash
-ls -lh build/app/outputs/flutter-apk/
+Use tools/android_aot.sh final for a separate release Flutter payload check. This excludes Android packaging and signing. For split APKs check build/app/outputs/flutter-apk/app-{armeabi-v7a,arm64-v8a,x86_64}-release.apk. The release build uses the local debug key for testing. Verify each with apksigner verify, check the merged permissions with apkanalyzer manifest print, and compare bytes with tools/apk_report.py --baseline pointing at the matching ABI baseline folder. Never publish debug-key builds. Preserve installed data on a signing conflict.
+
+## Physical QA
+
+Use adb devices -l and select each authorized Android phone with ANDROID_SERIAL. Use a test device, as Flutter tooling may replace an existing install. For release smoke use adb install -r on the matching split after checking the signing certificate. Stop on a mismatch.
+
+```sh
+flutter test integration_test -d "$ANDROID_SERIAL"
+flutter run --profile -d "$ANDROID_SERIAL"
 ```
 
-Profile on a connected Android device:
-```bash
-flutter run --profile
-```
+Collect the Siege frame and guest summaries on exit from combat and the room. Quit the profile session with q. Record device model, Android version, RAM, role, player count, camera, scenario, elapsed time and samples. Capture six threats, bright and dark scenes, a 2 GB host then guest, gyro signs, FOV crop, gyro-less touch, interruptions and permission recovery. On a second terminal use tools/memory.sh before, warm, ten-minutes and rematch-1 through rematch-5. Compare TOTAL PSS and live resource counts. Aim for ≥30 FPS, p95 frame interval ≤33.3 ms, average framed traffic below 20000 bytes/s per guest, p95 Fire confirmation below 150 ms, and each split below 40000000 bytes.
 
-## 60-Second Demo Script
+Repeat the last-HP race 20 times in each arrival order with mobile data off. Verify identical scores, one kill and one effect per phone. Try router Wi-Fi, hotspot owner as host, blocked discovery and reconnect inside and outside 15 seconds. Measure first launch separately from a new player's join-to-hit attempt (goal ≤30 seconds). Smoke test cold launch, offline solo win/loss, restart, preview, squad, rematch and exit on release.
 
-> *"AR fun on a cheap phone, with no internet."*
+## 60-second staged demo
 
-1. **0–10s (Start):** Launch **Tabletop Siege** in airplane mode. Point out the instant load, crisp tactical UI, and `GYRO` indicator. Tap **PLAY**.
-2. **10–25s (Aim & Fire):** Rotate the phone toward the opening orange **Drone** near center and tap **FIRE** to trigger the burst sprite and crisp SFX. Turn toward the edge arrow to locate an approaching **Tank** and hit it 3 times to watch its HP bar drop.
-3. **25–40s (Fallback):** Tap the `GYRO` badge to switch to `DRAG` mode and pan across the arena with one thumb. Tap **RECENTER** to snap heading back to `0°`.
-4. **40–55s (Noise Shield):** Clap loudly (or tap **SHIELD** in a noisy room) to activate the 4-second freeze shield once per round.
-5. **55–60s (Finish):** Show the Victory/Game Over summary with wave reached, final score, and instant **RESTART**.
+Use a non-private scene with consenting participants. Recording is pending.
 
-## On-Device QA Checklist
-
-- [ ] **Low-end phone (2 GB RAM, Android 7.0+):** Smooth 30+ FPS during Wave 3 with 6 active enemies.
-- [ ] **Bright & dark rooms:** Reticle halo and dark-outlined sprites stay clearly readable over both bright walls and dim lighting.
-- [ ] **Camera permission denied:** Clean dark tactical grid appears; game remains 100% playable with no crash.
-- [ ] **Microphone permission denied:** Clap listener disables silently; manual **SHIELD** button still works once per round.
-- [ ] **Phone call / app switch interruption:** Camera, gyroscope, mic, and game loop pause cleanly on `inactive`/`paused` and recover on `resumed`.
-- [ ] **No-gyroscope device / DRAG fallback:** App switches cleanly to `DRAG` mode and responds smoothly to horizontal swipe gestures.
-- [ ] **APK size check:** Verify each ABI APK in `build/app/outputs/flutter-apk/` is `< 40 MB`.
-- [ ] **FOV tuning:** Adjust `cameraFovDegrees` (`60.0` default) in `lib/services/aim_service.dart` after real-device testing if enemies feel too fast/slow to track against the camera feed.
+- 0–10 s — Show the private hotspot and disabled mobile data. Create and join.
+- 10–20 s — Select Gyro and Touch. Center the same bottle.
+- 20–35 s — Fire together at the scout and show both scores.
+- 35–50 s — Mark a tank, break armor together and trigger Shield.
+- 50–60 s — Cut to a staged carrier pulse cancellation and team results.

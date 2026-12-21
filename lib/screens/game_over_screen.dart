@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../game/siege_game.dart';
 
@@ -17,9 +17,8 @@ class GameOverScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final Color accent = result.victory
-        ? const Color(0xFF34FFA0)
-        : const Color(0xFFFF5252);
+    final Color accent =
+        result.victory ? const Color(0xFF34FFA0) : const Color(0xFFFF5252);
     final String heading = result.victory ? 'VICTORY!' : 'BASE DESTROYED';
     final String subheading = result.victory
         ? 'All 3 waves cleared. Perimeter secure.'
@@ -30,11 +29,9 @@ class GameOverScreen extends StatelessWidget {
       body: SafeArea(
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+          child: ListView(
             children: <Widget>[
-              const SizedBox(height: 16),
+              const SizedBox(height: 8),
               Column(
                 children: <Widget>[
                   Icon(
@@ -91,12 +88,14 @@ class GameOverScreen extends StatelessWidget {
                   ),
                 ],
               ),
+              const SizedBox(height: 12),
               Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
                   ElevatedButton(
                     onPressed: onRestart ??
-                        () => Navigator.of(context).pushReplacementNamed('/game'),
+                        () =>
+                            Navigator.of(context).pushReplacementNamed('/game'),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: const Color(0xFF34FFA0),
                       foregroundColor: const Color(0xFF07131A),
@@ -117,7 +116,7 @@ class GameOverScreen extends StatelessWidget {
                   const SizedBox(height: 12),
                   OutlinedButton(
                     onPressed: onHome ??
-                        () => Navigator.of(context).pushReplacementNamed('/'),
+                        () => Navigator.of(context).popUntil((r) => r.isFirst),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: Colors.white,
                       side: const BorderSide(color: Color(0xFF64748B)),
@@ -159,7 +158,8 @@ class _StatRow extends StatelessWidget {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: <Widget>[
-        Text(
+        Expanded(
+            child: Text(
           label,
           style: const TextStyle(
             color: Color(0xFF94A3B8),
@@ -167,7 +167,7 @@ class _StatRow extends StatelessWidget {
             fontWeight: FontWeight.w700,
             letterSpacing: 0.8,
           ),
-        ),
+        )),
         Text(
           value,
           style: const TextStyle(

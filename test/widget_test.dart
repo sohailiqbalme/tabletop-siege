@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tabletop_siege/game/siege_game.dart';
 import 'package:tabletop_siege/screens/game_over_screen.dart';

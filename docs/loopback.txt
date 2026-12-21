@@ -1,0 +1,10 @@
+round=1 seconds=92 hp=100 score=785 sockets=3 process_rss=186449920
+round=2 seconds=185 hp=100 score=785 sockets=3 process_rss=188059648
+round=3 seconds=278 hp=100 score=785 sockets=3 process_rss=188600320
+round=4 seconds=370 hp=100 score=785 sockets=3 process_rss=83578880
+round=5 seconds=463 hp=100 score=785 sockets=3 process_rss=83599360
+round=6 seconds=555 hp=100 score=785 sockets=3 process_rss=83636224
+sessions=7 won=6 compared=17379 elapsed_ms=600008
+guest 0 elapsed_ms=600009 in=2002873 out=216073 combined_Bps=3698.2 peak_Bps=7225 accepted=651 p95_ms=41 rejected=0 timeouts=0 pending=0
+guest 1 elapsed_ms=600010 in=2002576 out=154337 combined_Bps=3594.8 peak_Bps=7092 accepted=651 p95_ms=41 rejected=0 timeouts=0 pending=0
+guest 2 elapsed_ms=600010 in=2002167 out=154236 combined_Bps=3593.9 peak_Bps=7092 accepted=651 p95_ms=41 rejected=0 timeouts=0 pending=0

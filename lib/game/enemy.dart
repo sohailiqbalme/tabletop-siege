@@ -1,9 +1,11 @@
-import '../services/aim_service.dart';
+import 'aim_math.dart';
 
 /// Enemy archetypes supported in Tabletop Siege.
 enum EnemyType {
   drone,
   tank,
+  interceptor,
+  carrier,
 }
 
 /// Static gameplay stats and rendering cues per enemy archetype.
@@ -11,40 +13,81 @@ extension EnemyTypeStats on EnemyType {
   int get maxHp => switch (this) {
         EnemyType.drone => 1,
         EnemyType.tank => 3,
+        EnemyType.interceptor => 2,
+        EnemyType.carrier => 8,
       };
 
   int get scoreValue => switch (this) {
         EnemyType.drone => 10,
         EnemyType.tank => 30,
+        EnemyType.interceptor => 20,
+        EnemyType.carrier => 100,
       };
 
   int get baseDamage => switch (this) {
         EnemyType.drone => 10,
         EnemyType.tank => 25,
+        EnemyType.interceptor => 15,
+        EnemyType.carrier => 12,
       };
 
   String get spriteKey => switch (this) {
         EnemyType.drone => 'drone.png',
         EnemyType.tank => 'tank.png',
+        EnemyType.interceptor => 'drone.png',
+        EnemyType.carrier => 'tank.png',
       };
 
   double get baseSizeFactor => switch (this) {
         EnemyType.drone => 1.0,
         EnemyType.tank => 1.28,
+        EnemyType.interceptor => 1.0,
+        EnemyType.carrier => 1.6,
       };
 
   /// Relative vertical anchor on screen (0 = top, 1 = bottom).
   double get verticalAnchor => switch (this) {
         EnemyType.drone => 0.40,
         EnemyType.tank => 0.56,
+        EnemyType.interceptor => 0.4,
+        EnemyType.carrier => 0.4,
       };
 }
 
 /// Reusable pooled enemy entity representing an approaching Drone or Tank.
-class Enemy {
+class Enemy implements Target {
+  @override
+  int id = 0;
+  @override
+  double pitch = 0;
+  @override
   bool active = false;
+  int age = 0, flight = 0, restore = 0, pulse = 0, first = -1, contributors = 0;
+  bool armored = false;
+  double origin = 0;
+  final armorHits = List.filled(4, 0), recent = List.filled(4, -1000);
+  int? shownSegments;
+  int get segments {
+    if (shownSegments != null) return shownSegments!;
+    var best = 0;
+    for (final n in armorHits) {
+      if (n > best) best = n;
+    }
+    return armored ? 4 - best : 0;
+  }
+
+  void reform() {
+    armored = true;
+    restore = 0;
+    first = -1;
+    armorHits.fillRange(0, 4, 0);
+    recent.fillRange(0, 4, -1000);
+  }
+
   EnemyType type = EnemyType.drone;
+  @override
   double angle = 0.0;
+  @override
   double progress = 0.0;
   double travelDuration = 8.0;
   int hp = 1;
@@ -56,8 +99,18 @@ class Enemy {
     required EnemyType type,
     required double angle,
     required double travelDuration,
+    int id = 0,
+    double pitch = 0,
   }) {
     active = true;
+    this.id = id;
+    this.pitch = pitch;
+    age = flight = restore = pulse = contributors = 0;
+    first = -1;
+    armored = false;
+    origin = angle;
+    armorHits.fillRange(0, 4, 0);
+    recent.fillRange(0, 4, -1000);
     this.type = type;
     this.angle = wrapAngleDegrees(angle);
     progress = 0.0;

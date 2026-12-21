@@ -9,6 +9,9 @@ import 'package:flutter/foundation.dart';
 
 import '../services/aim_service.dart';
 import 'enemy.dart';
+import 'simulation.dart';
+import '../services/settings.dart';
+import 'package:flutter/services.dart';
 import 'wave_manager.dart';
 
 /// Immutable outcome emitted when a match ends in victory or defeat.
@@ -121,13 +124,9 @@ class _ExplosionSlot {
 /// Pre-allocates enemy/explosion pools and scratch draw objects so `update` and
 /// `render` perform zero heap allocations during gameplay.
 class SiegeGame extends FlameGame {
-  SiegeGame({
-    required this.aimService,
-    required this.onGameOver,
-    this.onShieldConsumed,
-    WaveManager? waveManager,
-  }) : _waveManager = waveManager ?? WaveManager();
-
+  SiegeGame(this.aimService, this.arena, {this.interpolate});
+  final Arena arena;
+  final void Function()? interpolate;
   static const int initialBaseHealth = 100;
   static const double shieldDurationSeconds = 4.0;
   static const int _explosionPoolSize = 8;
@@ -146,19 +145,7 @@ class SiegeGame extends FlameGame {
   ];
 
   final AimService aimService;
-  final void Function(GameResult result) onGameOver;
-  final VoidCallback? onShieldConsumed;
-  final WaveManager _waveManager;
-
-  final ValueNotifier<GameHudState> hudStateNotifier =
-      ValueNotifier<GameHudState>(GameHudState.initial);
-
-  // Pre-allocated object pools (zero allocations in update/render).
-  final List<Enemy> _enemyPool = List<Enemy>.generate(
-    WaveManager.maxActiveEnemies,
-    (_) => Enemy(),
-    growable: false,
-  );
+  List<Enemy> get _enemyPool => arena.enemies;
   final List<_ExplosionSlot> _explosionPool = List<_ExplosionSlot>.generate(
     _explosionPoolSize,
     (_) => _ExplosionSlot(),
@@ -201,6 +188,14 @@ class SiegeGame extends FlameGame {
     ..strokeWidth = 10.0
     ..color = const Color(0xAA38BDF8);
   final Paint _shieldTintPaint = Paint()..color = const Color(0x2238BDF8);
+  final _shape = Path();
+  final _icon = Paint();
+  static const colors = [
+    Color(0xff69f0ae),
+    Color(0xffffc107),
+    Color(0xff40c4ff),
+    Color(0xffff80ab)
+  ];
   final Path _arrowPath = Path();
 
   Sprite? _droneSprite;
@@ -208,16 +203,8 @@ class SiegeGame extends FlameGame {
   Sprite? _crosshairSprite;
   Sprite? _explosionSprite;
 
-  bool _audioReady = false;
-  bool _assetsLoaded = false;
-  bool _gameOverEmitted = false;
-  bool _isPaused = false;
-
-  int _score = 0;
-  int _baseHealth = initialBaseHealth;
-  int _enemiesDefeated = 0;
-  bool _shieldUsed = false;
-  double _shieldTimer = 0.0;
+  final _pools = <String, AudioPool>{};
+  bool _assetsLoaded = false, _closed = false;
   double _muzzleFlashTimer = 0.0;
   double _damageFlashTimer = 0.0;
   double _pulseTime = 0.0;
@@ -235,224 +222,56 @@ class SiegeGame extends FlameGame {
     _explosionSprite = Sprite(Flame.images.fromCache('explosion.png'));
     _assetsLoaded = true;
 
-    try {
-      await FlameAudio.audioCache.loadAll(_audioAssets);
-      _audioReady = true;
-    } catch (_) {
-      _audioReady = false;
-    }
-
-    _pushHudState();
+    _loadSounds();
   }
 
-  /// Counts currently active pooled enemies without allocating.
-  int get activeEnemyCount {
-    int count = 0;
-    for (int i = 0; i < _enemyPool.length; i++) {
-      if (_enemyPool[i].active) count++;
+  Future<void> _loadSounds() async {
+    for (final name in _audioAssets) {
+      if (_closed) return;
+      try {
+        final pool = await FlameAudio.createPool(name, maxPlayers: 2);
+        if (_closed) {
+          await pool.dispose();
+          return;
+        }
+        _pools[name] = pool;
+      } on Exception {
+        return;
+      }
     }
-    return count;
   }
-
-  bool get isShieldActive => _shieldTimer > 0.0;
-  bool get isGameOver => _gameOverEmitted;
 
   @override
   void update(double dt) {
     super.update(dt);
-    if (_isPaused || _gameOverEmitted || !_assetsLoaded) return;
-
-    // Clamp delta time to prevent large jumps after transient stutters.
-    final double clampedDt = dt > 0.05 ? 0.05 : (dt < 0.0 ? 0.0 : dt);
-    _pulseTime += clampedDt;
-
-    aimService.update(clampedDt);
-
-    if (_shieldTimer > 0.0) {
-      _shieldTimer = math.max(0.0, _shieldTimer - clampedDt);
-    }
-    if (_muzzleFlashTimer > 0.0) {
-      _muzzleFlashTimer = math.max(0.0, _muzzleFlashTimer - clampedDt);
-    }
-    if (_damageFlashTimer > 0.0) {
-      _damageFlashTimer = math.max(0.0, _damageFlashTimer - clampedDt);
-    }
-
-    // Spawn incoming enemies respecting max pool size of 6.
-    int activeCount = activeEnemyCount;
-    if (_waveManager.shouldSpawn(clampedDt, activeCount)) {
-      final Enemy? slot = _acquireEnemySlot();
-      if (slot != null) {
-        final SpawnSpec spec = _waveManager.nextEnemySpec();
-        slot.reset(
-          type: spec.type,
-          angle: spec.angle,
-          travelDuration: spec.travelDuration,
-        );
-        activeCount++;
-      }
-    }
-
-    // Advance pooled enemies (shield temporarily freezes approaching threats).
-    final bool freezeEnemies = _shieldTimer > 0.0;
-    for (int i = 0; i < _enemyPool.length; i++) {
-      final Enemy enemy = _enemyPool[i];
-      if (!enemy.active) continue;
-
-      if (freezeEnemies) {
-        if (enemy.hitFlashTimer > 0.0) {
-          enemy.hitFlashTimer = math.max(0.0, enemy.hitFlashTimer - clampedDt);
-        }
-        continue;
-      }
-
-      final bool reachedBase = enemy.update(clampedDt);
-      if (reachedBase) {
-        final int damage = enemy.type.baseDamage;
-        enemy.deactivate();
-        activeCount--;
-        _applyBaseDamage(damage);
-        _waveManager.onEnemyResolved(activeCount);
-        if (_gameOverEmitted) return;
-      }
-    }
-
-    // Update pooled explosion bursts.
-    for (int i = 0; i < _explosionPool.length; i++) {
-      if (_explosionPool[i].active) {
-        _explosionPool[i].update(clampedDt);
-      }
-    }
-
-    // Check victory when Wave 3 clears with health > 0.
-    if (_waveManager.allWavesCleared && _baseHealth > 0) {
-      _finishGame(victory: true);
-      return;
-    }
-
-    _pushHudState();
-  }
-
-  void _applyBaseDamage(int damage) {
-    if (_shieldTimer > 0.0) return;
-    _baseHealth = math.max(0, _baseHealth - damage);
-    _damageFlashTimer = 0.25;
-    _playSfx('hit.wav', volume: 0.9);
-    if (_baseHealth <= 0) {
-      _finishGame(victory: false);
+    interpolate?.call();
+    _pulseTime += dt;
+    _muzzleFlashTimer = math.max(0, _muzzleFlashTimer - dt);
+    _damageFlashTimer = math.max(0, _damageFlashTimer - dt);
+    for (final s in _explosionPool) {
+      if (s.active) s.update(dt);
     }
   }
 
-  void _finishGame({required bool victory}) {
-    if (_gameOverEmitted) return;
-    _gameOverEmitted = true;
-    _pushHudState();
-    _playSfx('game_over.wav', volume: 0.85);
-    onGameOver(
-      GameResult(
-        victory: victory,
-        score: _score,
-        waveReached: _waveManager.currentWave,
-        enemiesDefeated: _enemiesDefeated,
-      ),
-    );
+  void muzzle() {
+    _muzzleFlashTimer = .11;
+    _playSfx('fire.wav');
   }
 
-  /// Fires a shot at the center crosshair using `abs(diff) < 6.0` hit check.
-  void fire() {
-    if (_isPaused || _gameOverEmitted || !_assetsLoaded) return;
-
-    _muzzleFlashTimer = 0.11;
-    _playSfx('fire.wav', volume: 0.65);
-
-    final double myAngle = aimService.myAngle;
-    int bestIndex = -1;
-    double bestAbsDiff = hitAngleThresholdDegrees;
-    double bestProgress = -1.0;
-
-    // Pick the nearest-to-center (tie-break: closest-to-base) hit target.
-    for (int i = 0; i < _enemyPool.length; i++) {
-      final Enemy enemy = _enemyPool[i];
-      if (!enemy.active) continue;
-      final double absDiff = enemy.angleDiffFrom(myAngle).abs();
-      if (isAngleHit(absDiff)) {
-        if (bestIndex == -1 ||
-            absDiff < bestAbsDiff - 0.5 ||
-            ((absDiff - bestAbsDiff).abs() <= 0.5 &&
-                enemy.progress > bestProgress)) {
-          bestIndex = i;
-          bestAbsDiff = absDiff;
-          bestProgress = enemy.progress;
-        }
-      }
+  void feedback(String effect, double angle, double pitch) {
+    if (_closed) return;
+    if (effect == 'impact') _damageFlashTimer = .25;
+    if (effect == 'kill') {
+      final x = projectAngleToScreenX(
+          normalizeAngleDiff(angle, aimService.myAngle), size.x);
+      final y = projectY(pitch - aimService.pitch, size.x, size.y);
+      if (x.isFinite && y.isFinite) _spawnExplosion(x, y, size.x * .26);
     }
-
-    if (bestIndex == -1) return;
-
-    final Enemy target = _enemyPool[bestIndex];
-    final double w = size.x;
-    final double h = size.y;
-    final double ex = target.screenX(myAngle, w);
-    final double ey = h * target.type.verticalAnchor;
-    final double spriteSize = _computeSpriteSize(target, w);
-
-    final int reward = target.applyHit();
-    _playSfx('hit.wav', volume: 0.85);
-    _spawnExplosion(ex, ey, reward > 0 ? spriteSize * 1.15 : spriteSize * 0.65);
-
-    if (reward > 0) {
-      _score += reward;
-      _enemiesDefeated += 1;
-      _waveManager.onEnemyResolved(activeEnemyCount);
-      if (_waveManager.allWavesCleared && _baseHealth > 0) {
-        _finishGame(victory: true);
-        return;
-      }
+    if (Settings.current.haptic && effect == 'kill') {
+      HapticFeedback.lightImpact();
     }
-
-    _pushHudState();
-  }
-
-  /// Activates the one-time-per-round Noise Shield (manual or clap trigger).
-  bool activateShield() {
-    if (_isPaused || _gameOverEmitted || _shieldUsed) return false;
-    _shieldUsed = true;
-    _shieldTimer = shieldDurationSeconds;
-    onShieldConsumed?.call();
-    _playSfx('hit.wav', volume: 0.55);
-    _pushHudState();
-    return true;
-  }
-
-  /// Resets player heading and drag offset to zero.
-  void recenter() {
-    aimService.recenter();
-  }
-
-  /// Applies horizontal drag-to-aim input.
-  void handleHorizontalDrag(double deltaX) {
-    if (_isPaused || _gameOverEmitted || size.x <= 0) return;
-    aimService.addDragDelta(deltaX, size.x);
-  }
-
-  /// Pauses Flame loop immediately when app backgrounds.
-  void pauseGameplay() {
-    _isPaused = true;
-    pauseEngine();
-  }
-
-  /// Resumes Flame loop when app returns to foreground.
-  void resumeGameplay() {
-    if (_gameOverEmitted) return;
-    _isPaused = false;
-    resumeEngine();
-  }
-
-  Enemy? _acquireEnemySlot() {
-    for (int i = 0; i < _enemyPool.length; i++) {
-      if (!_enemyPool[i].active) return _enemyPool[i];
-    }
-    return null;
+    if (effect == 'break') _playSfx('fire.wav');
+    _playSfx(effect == 'end' ? 'game_over.wav' : 'hit.wav');
   }
 
   void _spawnExplosion(double x, double y, double baseSize) {
@@ -472,27 +291,14 @@ class SiegeGame extends FlameGame {
     _explosionPool[oldest].reset(x: x, y: y, baseSize: baseSize);
   }
 
-  void _playSfx(String fileName, {double volume = 0.7}) {
-    if (!_audioReady) return;
+  Future<void> _playSfx(String fileName) async {
+    if (!Settings.current.sound || _closed) return;
+    final pool = _pools[fileName];
+    if (pool == null) return;
     try {
-      FlameAudio.play(fileName, volume: volume);
-    } catch (_) {
-      // Audio glitches must never interrupt gameplay.
-    }
-  }
-
-  void _pushHudState() {
-    final GameHudState next = GameHudState(
-      score: _score,
-      baseHealth: _baseHealth,
-      wave: _waveManager.currentWave,
-      totalWaves: WaveManager.totalWaves,
-      shieldUsed: _shieldUsed,
-      shieldActive: _shieldTimer > 0.0,
-      shieldSecondsLeft: _shieldTimer.ceil(),
-    );
-    if (hudStateNotifier.value != next) {
-      hudStateNotifier.value = next;
+      await pool.start(volume: .7);
+    } on Exception {
+      return;
     }
   }
 
@@ -513,7 +319,7 @@ class SiegeGame extends FlameGame {
     final double myAngle = aimService.myAngle;
 
     // 1. Active shield overlay (lightweight flat tint + border, zero blur).
-    if (_shieldTimer > 0.0) {
+    if (arena.protected) {
       canvas.drawRect(Rect.fromLTWH(0, 0, w, h), _shieldTintPaint);
       canvas.drawRect(Rect.fromLTWH(5, 5, w - 10, h - 10), _shieldBorderPaint);
     }
@@ -536,29 +342,66 @@ class SiegeGame extends FlameGame {
       _drawOrder[j + 1] = key;
     }
 
+    Enemy? urgent;
+    var soonest = double.infinity;
+    final stripY = math.min(h * .27, 128.0);
+    canvas.drawRect(Rect.fromLTWH(16, stripY - 2, w - 32, 4), _hpBgPaint);
+    for (final e in _enemyPool) {
+      if (!e.active) continue;
+      final d = normalizeAngleDiff(e.angle, myAngle);
+      final visible = d.abs() <= 30 &&
+          (e.pitch - aimService.pitch).abs() <= verticalFov(w, h) / 2;
+      final eta = e.type == EnemyType.carrier
+          ? (e.pulse - arena.tick).toDouble()
+          : (1 - e.progress) *
+              (e.flight > 0 ? e.flight : e.travelDuration * 30);
+      if (!visible && eta < soonest) {
+        soonest = eta;
+        urgent = e;
+      }
+      final x = w / 2 + d / 360 * (w - 36);
+      _symbol(canvas, e, x, stripY, visible ? 4 : 7);
+      for (var i = 0; i < 4; i++) {
+        if (arena.marks[i] == e.id) {
+          _icon.color = colors[i];
+          canvas.drawCircle(Offset(x, stripY + 12), 4, _icon);
+        }
+      }
+    }
     // 3. Draw enemies and off-screen edge indicators.
-    bool targetLocked = false;
+    final locked = choose(_enemyPool, myAngle, aimService.pitch);
     for (int k = 0; k < activeLen; k++) {
       final Enemy enemy = _enemyPool[_drawOrder[k]];
       final double diff = enemy.angleDiffFrom(myAngle);
-      if (isAngleHit(diff)) {
-        targetLocked = true;
-      }
-
       final double ex = projectAngleToScreenX(diff, w);
       final double spriteSize = _computeSpriteSize(enemy, w);
-      final double ey = h * enemy.type.verticalAnchor;
+      final double ey = projectY(enemy.pitch - aimService.pitch, w, h);
 
-      if (ex < 0.0 || ex > w) {
-        _drawEdgeArrow(canvas, w, ey, ex < 0.0, enemy);
+      if (!ey.isFinite || !ex.isFinite) {
+        if (identical(enemy, urgent)) {
+          if (diff.abs() <= 30) {
+            canvas.save();
+            canvas.translate(w / 2, ey < 0 ? h * .32 : h * .67);
+            canvas.rotate(ey < 0 ? math.pi / 2 : -math.pi / 2);
+            canvas.translate(-12, 0);
+            _drawEdgeArrow(canvas, w, 0, true, enemy);
+            canvas.restore();
+          } else {
+            _drawEdgeArrow(
+                canvas, w, ey.clamp(h * .29, h * .67), diff < 0, enemy);
+          }
+        }
         continue;
       }
 
       final Sprite? sprite =
-          enemy.type == EnemyType.tank ? _tankSprite : _droneSprite;
+          enemy.type == EnemyType.tank || enemy.type == EnemyType.carrier
+              ? _tankSprite
+              : _droneSprite;
       if (sprite != null) {
         final double half = spriteSize * 0.5;
-        final Rect rect = Rect.fromLTWH(ex - half, ey - half, spriteSize, spriteSize);
+        final Rect rect =
+            Rect.fromLTWH(ex - half, ey - half, spriteSize, spriteSize);
         sprite.renderRect(
           canvas,
           rect,
@@ -566,9 +409,22 @@ class SiegeGame extends FlameGame {
         );
       }
 
+      _symbol(canvas, enemy, ex, ey - spriteSize * .65 - 9, 7);
+      for (var i = 0; i < 4; i++) {
+        if (arena.marks[i] == enemy.id || enemy.first == i) {
+          _icon.color = colors[i];
+          final center = Offset(ex + (i - 1.5) * 12, ey + spriteSize * .57);
+          canvas.drawCircle(center, 6, _icon);
+          canvas.drawCircle(center, 6, _arrowOutlinePaint);
+        }
+      }
+      if (enemy.armored) {
+        _armor(canvas, ex, ey + spriteSize * .42, enemy.segments);
+      }
       // Show segmented HP bar above multi-HP enemies (Tanks).
       if (enemy.maxHp > 1) {
-        _drawHealthBar(canvas, ex, ey - spriteSize * 0.58, spriteSize * 0.72, enemy);
+        _drawHealthBar(
+            canvas, ex, ey - spriteSize * 0.58, spriteSize * 0.72, enemy);
       }
     }
 
@@ -578,7 +434,9 @@ class SiegeGame extends FlameGame {
       for (int i = 0; i < _explosionPool.length; i++) {
         final _ExplosionSlot slot = _explosionPool[i];
         if (!slot.active) continue;
-        final double t = (slot.age / slot.duration).clamp(0.0, 1.0);
+        final double t = Settings.current.low
+            ? (slot.age / slot.duration * 5).floor() / 5
+            : slot.age / slot.duration;
         final double drawSize = slot.baseSize * (0.55 + t * 0.85);
         final double half = drawSize * 0.5;
         final int alpha = ((1.0 - t) * 255.0).round().clamp(0, 255);
@@ -593,8 +451,12 @@ class SiegeGame extends FlameGame {
 
     // 5. Center crosshair & lock/muzzle indicators.
     final double cx = w * 0.5;
-    final double cy = h * 0.5;
-    final double reticleSize = math.min(w, h) * 0.22;
+    final double cy =
+        h * .5 + (_muzzleFlashTimer > 0 ? 3 * _muzzleFlashTimer / .11 : 0);
+    if (locked != null && locked.armored) {
+      _armor(canvas, cx, cy + 42, locked.segments);
+    }
+    final double reticleSize = math.min(w, h) * (locked == null ? .22 : .17);
     if (_muzzleFlashTimer > 0.0) {
       final double expand = (1.0 - _muzzleFlashTimer / 0.11) * 18.0;
       canvas.drawCircle(
@@ -603,7 +465,7 @@ class SiegeGame extends FlameGame {
         _muzzlePaint,
       );
     }
-    if (targetLocked) {
+    if (locked != null) {
       canvas.drawCircle(Offset(cx, cy), reticleSize * 0.44, _lockPaint);
     }
     final Sprite? ch = _crosshairSprite;
@@ -618,10 +480,55 @@ class SiegeGame extends FlameGame {
 
     // 6. Brief red edge flash when base takes damage.
     if (_damageFlashTimer > 0.0) {
-      final int alpha = ((_damageFlashTimer / 0.25) * 110.0).round().clamp(0, 110);
+      final int alpha =
+          ((_damageFlashTimer / 0.25) * 110.0).round().clamp(0, 110);
       _damageVignettePaint.color = Color.fromARGB(alpha, 239, 68, 68);
       canvas.drawRect(Rect.fromLTWH(0, 0, w, h), _damageVignettePaint);
     }
+  }
+
+  void _armor(Canvas c, double x, double y, int count) {
+    for (var i = 0; i < 4; i++) {
+      final r = Rect.fromLTWH(x - 21 + i * 11, y, 9, 5);
+      _icon.color =
+          i < count ? const Color(0xff82e5ff) : const Color(0xff334155);
+      c.drawRect(r, _icon);
+      c.drawRect(r, _arrowOutlinePaint);
+    }
+  }
+
+  void _symbol(Canvas c, Enemy e, double x, double y, double r) {
+    _shape.reset();
+    switch (e.type) {
+      case EnemyType.carrier:
+        _icon.color = e.pulse - arena.tick <= 60
+            ? const Color(0xffff293a)
+            : const Color(0xffff83ff);
+        _shape
+          ..moveTo(x, y - r)
+          ..lineTo(x + r, y)
+          ..lineTo(x, y + r)
+          ..lineTo(x - r, y)
+          ..close();
+      case EnemyType.tank:
+        _icon.color = const Color(0xffbafa58);
+        _shape.addRect(
+            Rect.fromCenter(center: Offset(x, y), width: r * 2, height: r * 2));
+      case EnemyType.drone:
+      case EnemyType.interceptor:
+        _icon.color = e.type == EnemyType.drone
+            ? const Color(0xffffa329)
+            : e.progress >= 5 / 6 && (_pulseTime * 8).floor().isEven
+                ? const Color(0xffffffff)
+                : const Color(0xffff4f5a);
+        _shape
+          ..moveTo(x, y - r)
+          ..lineTo(x + r, y + r)
+          ..lineTo(x - r, y + r)
+          ..close();
+    }
+    c.drawPath(_shape, _icon);
+    c.drawPath(_shape, _arrowOutlinePaint);
   }
 
   void _drawHealthBar(
@@ -633,7 +540,8 @@ class SiegeGame extends FlameGame {
   ) {
     const double height = 7.0;
     final double left = cx - width * 0.5;
-    canvas.drawRect(Rect.fromLTWH(left - 1, topY - 1, width + 2, height + 2), _hpBgPaint);
+    canvas.drawRect(
+        Rect.fromLTWH(left - 1, topY - 1, width + 2, height + 2), _hpBgPaint);
     final double ratio = (enemy.hp / enemy.maxHp).clamp(0.0, 1.0);
     canvas.drawRect(
       Rect.fromLTWH(left, topY, width * ratio, height),
@@ -648,7 +556,9 @@ class SiegeGame extends FlameGame {
     bool isLeft,
     Enemy enemy,
   ) {
-    final double pulse = 0.72 + 0.28 * math.sin(_pulseTime * 7.0 + enemy.angle);
+    final double pulse = Settings.current.low
+        ? 1
+        : 0.72 + 0.28 * math.sin(_pulseTime * 7.0 + enemy.angle);
     final int alpha = (pulse * 240.0).round().clamp(120, 255);
     _arrowFillPaint.color = enemy.type == EnemyType.tank
         ? Color.fromARGB(alpha, 132, 204, 22)
@@ -678,9 +588,17 @@ class SiegeGame extends FlameGame {
     canvas.drawPath(_arrowPath, _arrowOutlinePaint);
   }
 
+  void closeSounds() {
+    _closed = true;
+    for (final pool in _pools.values) {
+      pool.dispose();
+    }
+    _pools.clear();
+  }
+
   @override
   void onRemove() {
-    hudStateNotifier.dispose();
+    closeSounds();
     super.onRemove();
   }
 }
