@@ -239,8 +239,12 @@ void main() {
       MaterialApp(home: RegistrationScreen(registry: reg, playerId: 0)),
     );
     expect(find.text('Player Registration'), findsOneWidget);
-    expect(find.text('tag36h11 ID #0 • ALPHA'), findsOneWidget);
-    await tester.tap(find.text('Confirm Registration'));
+    final tagLabel = find.text('tag36h11 ID #0 • ALPHA');
+    await tester.scrollUntilVisible(tagLabel, 120);
+    expect(tagLabel, findsOneWidget);
+    final btn = find.text('Confirm Registration');
+    await tester.scrollUntilVisible(btn, 120);
+    await tester.tap(btn);
     await tester.pump();
     expect(reg.all.length, 1);
   });
@@ -251,10 +255,14 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(home: ArenaCalibrationScreen(config: cfg)),
     );
-    await tester.tap(find.text('Set Origin Here'));
+    final setOrigin = find.text('Set Origin Here');
+    await tester.ensureVisible(setOrigin);
+    await tester.tap(setOrigin);
     await tester.pump();
     expect(cfg.isCalibrated, isTrue);
-    await tester.tap(find.text('Add Cover Barrier'));
+    final addCover = find.text('Add Cover Barrier');
+    await tester.scrollUntilVisible(addCover, 120);
+    await tester.tap(addCover);
     await tester.pump();
     expect(cfg.obstacles.length, 1);
   });
