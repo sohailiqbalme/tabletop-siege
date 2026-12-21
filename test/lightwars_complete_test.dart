@@ -240,10 +240,14 @@ void main() {
     );
     expect(find.text('Player Registration'), findsOneWidget);
     final tagLabel = find.text('tag36h11 ID #0 • ALPHA');
-    await tester.scrollUntilVisible(tagLabel, 120);
+    final listScrollable = find.descendant(   
+      of: find.byType(ListView),
+    matching: find.byType(Scrollable),    
+      ).first;
+      await tester.scrollUntilVisible(tagLabel, 120, scrollable: listScrollable);
     expect(tagLabel, findsOneWidget);
     final btn = find.text('Confirm Registration');
-    await tester.scrollUntilVisible(btn, 120);
+    await tester.scrollUntilVisible(btn, 120, scrollable: listScrollable);
     await tester.tap(btn);
     await tester.pump();
     expect(reg.all.length, 1);
