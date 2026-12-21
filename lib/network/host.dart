@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
+import '../game/duel.dart';
 import '../game/referee.dart';
 import '../game/simulation.dart';
 import 'protocol.dart';
@@ -26,18 +27,23 @@ class Player {
 }
 
 class Host {
-  Host._(
-      this.server, String name, int mode, this.local, this.approve, this.time) {
+  Host._(this.server, String name, int mode, this.local, this.approve,
+      this.time,
+      {this.duelMode = false}) {
     players[0] = Player(0, name, mode);
     clock = FixedClock(() => time() * 1000)..reset();
     server.listen(_connect, onError: (Object _) => close());
   }
   static Future<Host> open(InternetAddress address, String name, int mode,
       void Function(Message) local, Future<bool> Function(String) approve,
-      {int port = tcpPort, int Function()? now, bool automatic = true}) async {
+      {int port = tcpPort,
+      int Function()? now,
+      bool automatic = true,
+      bool duel = false}) async {
     final watch = Stopwatch()..start();
     final h = Host._(await ServerSocket.bind(address, port), name, mode, local,
-        approve, now ?? () => watch.elapsedMilliseconds);
+        approve, now ?? () => watch.elapsedMilliseconds,
+        duelMode: duel);
     if (automatic) {
       h.timer =
           Timer.periodic(const Duration(milliseconds: 15), (_) => h.pump());
@@ -57,6 +63,10 @@ class Host {
   late final FixedClock clock;
   Timer? timer;
   Referee? ref;
+  final bool duelMode;
+  DuelMatch? duelMatch;
+  int _duelNextAt = 0, _duelCountdownSent = -1;
+  final Map<int, int> _lastDuelHitAt = {};
   Simulation? get world => ref?.world;
   int match = 0, _serial = 0, _nextBeat = 0, _start = 0, seed = 0;
   bool closed = false, paused = false, locked = false, running = false;
@@ -64,6 +74,11 @@ class Host {
       _start == 0 ? 0 : max(0, ((_start - time()) / 1000).ceil());
   int get active => players.values.where((p) => p.online).length;
   List<Message> get roster => players.values.map((p) => p.data).toList();
+  int get duelCountdown => _duelNextAt == 0
+      ? 0
+      : max(0, ((_duelNextAt - time()) / 1000).ceil());
+  Message duelSnapshot() =>
+      packet('DUEL_STATE', duelMatch!.toMessageFields(duelCountdown));
   Message packet(String type, [Message? fields]) => {
         'v': version,
         'roomId': room,
@@ -90,7 +105,8 @@ class Host {
         'players': roster,
         'countdown': countdown,
         'paused': paused,
-        'locked': locked
+        'locked': locked,
+        'duel': duelMode
       }));
   void _connect(Socket s) {
     if (closed || links.length >= 10) {
@@ -125,13 +141,18 @@ class Host {
         'roster': roster,
         'rules': 1,
         'lastShot': ref?.accepted[p.id] ?? 0,
-        'seen': ref?.seen[p.id] ?? 0
+        'seen': ref?.seen[p.id] ?? 0,
+        'duel': duelMode
       }));
       lobby();
-      if (running || world?.ended == true) {
+      if (running || world?.ended == true || duelMatch != null) {
         wire.send(startMessage);
-        wire.send(snapshot());
-        if (world!.ended) wire.send(endMessage);
+        if (duelMatch != null) {
+          wire.send(duelSnapshot());
+        } else {
+          wire.send(snapshot());
+          if (world!.ended) wire.send(endMessage);
+        }
       }
     }
 
@@ -242,6 +263,30 @@ class Host {
       lobby();
       return;
     }
+    if (duelMode) {
+      if (m['type'] != 'DUEL_HIT' ||
+          !running ||
+          paused ||
+          _start != 0 ||
+          duelMatch == null) {
+        return;
+      }
+      final nowMs = time();
+      if (nowMs - (_lastDuelHitAt[id] ?? -1000) < 120) return;
+      final result = duelMatch!.applyHit(id, m['targetId'] as int,
+          headshot: m['headshot'] as bool);
+      if (!result.accepted) return;
+      _lastDuelHitAt[id] = nowMs;
+      if (duelMatch!.phase == DuelPhase.roundOver) {
+        _duelNextAt = nowMs + 4000;
+        _duelCountdownSent = duelCountdown;
+      }
+      if (duelMatch!.phase == DuelPhase.matchOver) {
+        running = false;
+      }
+      all(duelSnapshot());
+      return;
+    }
     if (!running || paused || _start != 0 || world!.ended) return;
     final r = ref!;
     final ok = r.enqueue(() {
@@ -277,11 +322,21 @@ class Host {
     return true;
   }
 
-  Message get startMessage =>
-      packet('START', {'seed': seed, 'startTick': 0, 'balanceVersion': 1});
+  Message get startMessage => packet('START',
+      {'seed': seed, 'startTick': 0, 'balanceVersion': 1, 'duel': duelMode});
   Message get endMessage => packet(
       'END', {...state(), 'reason': world!.hp > 0 ? 'Victory' : 'Defeat'});
   void begin() {
+    if (duelMode) {
+      duelMatch = DuelMatch(
+          {for (final p in players.values) p.id: p.name});
+      _duelNextAt = 0;
+      _lastDuelHitAt.clear();
+      running = true;
+      all(startMessage);
+      all(duelSnapshot());
+      return;
+    }
     final w = Simulation(seed: seed, squad: true, activePlayers: active);
     ref = Referee(
         w,
@@ -361,13 +416,26 @@ class Host {
       if (_start != 0 || paused) lobby();
     }
     if (paused) return;
+    if (duelMode &&
+        duelMatch?.phase == DuelPhase.roundOver &&
+        _duelNextAt != 0) {
+      if (now >= _duelNextAt) {
+        _duelNextAt = 0;
+        duelMatch!.nextRound();
+        running = true;
+        all(duelSnapshot());
+      } else if (duelCountdown != _duelCountdownSent) {
+        _duelCountdownSent = duelCountdown;
+        all(duelSnapshot());
+      }
+    }
     if (_start != 0 && now >= _start) {
       _start = 0;
       clock.reset();
       lobby();
       if (!running) begin();
     }
-    if (!running || _start != 0) return;
+    if (!running || _start != 0 || duelMode) return;
     clock.pump(() {
       if (!running) return;
       world!.activePlayers = active;
@@ -383,7 +451,7 @@ class Host {
 
   void pause(bool value) {
     if (!locked || paused == value || world?.ended == true) return;
-    if (value && running) {
+    if (value && running && !duelMode) {
       ref!.cancelPending();
       world!.effect?.call('pause', 0, null);
     }
@@ -393,6 +461,21 @@ class Host {
   }
 
   void rematch() {
+    if (duelMode) {
+      if (duelMatch?.phase != DuelPhase.matchOver) return;
+      duelMatch = null;
+      _duelNextAt = 0;
+      locked = false;
+      running = false;
+      match = 0;
+      players.removeWhere((i, p) => !p.online);
+      for (final p in players.values) {
+        p.ready = false;
+        p.calibrated = false;
+      }
+      lobby();
+      return;
+    }
     if (world?.ended != true) return;
     locked = false;
     match = 0;

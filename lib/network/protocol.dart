@@ -38,6 +38,9 @@ bool validGuest(Message m) => switch (m['type']) {
           angle(m['pitch'], 30),
       'MARK' => number(m['targetId']),
       'SHIELD' => number(m['requestId']),
+      'DUEL_HIT' => number(m['targetId'], 3) &&
+          m['headshot'] is bool &&
+          number(m['shotSeq']),
       _ => false
     };
 List<int> encode(Message m) => utf8.encode('${jsonEncode(m)}\n');
@@ -233,6 +236,47 @@ bool _validState(Message m) {
   return true;
 }
 
+bool _duelFlag(Message m) => m['duel'] == null || m['duel'] is bool;
+
+bool _validDuelState(Message m) {
+  if (!number(m['round'], 99) ||
+      m['round'] == 0 ||
+      !number(m['phase'], 2) ||
+      !number(m['countdown'], 10) ||
+      !number(m['eventSeq']) ||
+      !(number(m['lastShooter'], 3) || m['lastShooter'] == -1) ||
+      !(number(m['lastTarget'], 3) || m['lastTarget'] == -1) ||
+      !number(m['lastDamage'], 100) ||
+      m['lastHeadshot'] is! bool ||
+      m['lastEliminated'] is! bool ||
+      !(number(m['roundWinner'], 3) || m['roundWinner'] == -1) ||
+      !(number(m['matchWinner'], 3) || m['matchWinner'] == -1)) {
+    return false;
+  }
+  final players = m['players'];
+  if (players is! List<dynamic> ||
+      players.length < 2 ||
+      players.length > 4) {
+    return false;
+  }
+  var slots = 0;
+  for (final row in players) {
+    if (row is! List<dynamic> ||
+        row.length != 6 ||
+        !row.every(number) ||
+        !number(row[0], 3) ||
+        !number(row[1], 100) ||
+        !number(row[2], 1) ||
+        !number(row[4], 99)) {
+      return false;
+    }
+    final bit = 1 << (row[0] as int);
+    if (slots & bit != 0) return false;
+    slots |= bit;
+  }
+  return true;
+}
+
 bool validHost(Message m) =>
     _opaqueId(m['roomId']) &&
     switch (m['type']) {
@@ -245,13 +289,18 @@ bool validHost(Message m) =>
           _roster(m['roster']) &&
           m['rules'] == 1 &&
           number(m['lastShot']) &&
-          number(m['seen']),
+          number(m['seen']) &&
+          _duelFlag(m),
       'LOBBY' => _roster(m['players']) &&
           number(m['countdown'], 3) &&
           m['paused'] is bool &&
-          m['locked'] is bool,
-      'START' =>
-        number(m['seed']) && number(m['startTick']) && m['balanceVersion'] == 1,
+          m['locked'] is bool &&
+          _duelFlag(m),
+      'START' => number(m['seed']) &&
+          number(m['startTick']) &&
+          m['balanceVersion'] == 1 &&
+          _duelFlag(m),
+      'DUEL_STATE' => _validDuelState(m),
       'PONG' => number(m['localTime'], 1 << 53) && number(m['hostTick']),
       'STATE' => _validState(m),
       'END' =>

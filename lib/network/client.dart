@@ -1,6 +1,7 @@
 import 'meter.dart';
 import 'dart:async';
 import 'dart:io';
+import '../game/duel.dart';
 import '../game/enemy.dart';
 import '../game/simulation.dart';
 import 'host.dart';
@@ -34,6 +35,9 @@ class Client implements MatchPort {
       : estimatedTickAtPong + ((time() - pongAt) * 30 / 1000).round();
   int? lost;
   int _nextTry = 0, _beat = 0;
+  bool duelMode = false;
+  DuelMatch? duel;
+  int duelCountdown = 0;
   bool connecting = false,
       closed = false,
       joined = false,
@@ -63,10 +67,13 @@ class Client implements MatchPort {
   Arena previous = Arena(), current = Arena();
   int received = 0;
   Future<void> create(InternetAddress ip, Future<bool> Function(String) approve,
-      {int port = tcpPort, InternetAddress? bindAddress}) async {
+      {int port = tcpPort,
+      InternetAddress? bindAddress,
+      bool duel = false}) async {
     address = ip;
+    duelMode = duel;
     final h = await Host.open(bindAddress ?? ip, name, mode, receive, approve,
-        port: port, now: time, automatic: !manual);
+        port: port, now: time, automatic: !manual, duel: duel);
     if (closed) {
       await h.close();
       return;
@@ -164,6 +171,13 @@ class Client implements MatchPort {
     }
   }
 
+  int _duelSeq = 0;
+  void duelHit(int targetId, {required bool headshot}) {
+    if (!started || duelMode == false) return;
+    send('DUEL_HIT',
+        {'targetId': targetId, 'headshot': headshot, 'shotSeq': ++_duelSeq});
+  }
+
   void ready(bool calibrated, bool ready) => send(
       'READY', {'calibrated': calibrated, 'ready': ready, 'controlMode': mode});
   @override
@@ -234,6 +248,7 @@ class Client implements MatchPort {
         error = m['code'] as String;
         wire?.close();
       case 'WELCOME':
+        duelMode = m['duel'] == true;
         id = m['assignedId'] as int;
         _token = m['reconnectToken'] as String;
         joined = true;
@@ -251,6 +266,8 @@ class Client implements MatchPort {
           previous = Arena();
           current = Arena();
         }
+        duelMode = m['duel'] == true;
+        if (mid == 0) duel = null;
         roster = (m['players'] as List<dynamic>).cast<Message>();
         countdown = m['countdown'] as int;
         locked = m['locked'] as bool;
@@ -264,7 +281,18 @@ class Client implements MatchPort {
         if (mid != match || mid == 0) return;
         switch (m['type']) {
           case 'START':
+            duelMode = m['duel'] == true;
             started = true;
+          case 'DUEL_STATE':
+            duelMode = true;
+            started = true;
+            duelCountdown = m['countdown'] as int;
+            duel = DuelMatch.fromMessage(m, {
+              for (final p in roster) p['id'] as int: p['name'] as String
+            });
+            observe?.call(m);
+            changed?.call();
+            return;
           case 'STATE':
           case 'END':
             if (!started ||
