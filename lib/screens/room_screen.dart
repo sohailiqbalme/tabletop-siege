@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show kProfileMode;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
+import '../game/blaster.dart';
 import '../network/client.dart';
 import '../network/discovery.dart';
 import '../network/meter.dart';
@@ -68,6 +69,7 @@ class _RoomScreenState extends State<RoomScreen>
   int port = tcpPort;
   String selected = '', issue = '';
   bool busy = false, calibrated = false;
+  bool _connecting = false;
 
   /// One-shot staggered entrance for lobby sections.
   late final AnimationController _entrance = AnimationController(
@@ -142,10 +144,10 @@ class _RoomScreenState extends State<RoomScreen>
     final roomPort = room['port'] as int;
     final roomId = room['roomId'] as String;
     final hostName = room['displayName'] as String;
+    final ctrl = TextEditingController(text: code.text);
     final entered = await showDialog<String>(
       context: context,
       builder: (ctx) {
-        final ctrl = TextEditingController(text: code.text);
         return AlertDialog(
           title: Text('Join $hostName'),
           content: Column(
@@ -183,6 +185,7 @@ class _RoomScreenState extends State<RoomScreen>
         );
       },
     );
+    ctrl.dispose();
     if (!mounted || entered == null) return;
     setState(() {
       ip.text = roomIp;
@@ -195,6 +198,16 @@ class _RoomScreenState extends State<RoomScreen>
   }
 
   Future<void> connect() async {
+    if (_connecting) return; // double-tap must not spawn two hosts/clients
+    _connecting = true;
+    try {
+      await _connect();
+    } finally {
+      _connecting = false;
+    }
+  }
+
+  Future<void> _connect() async {
     final addr = InternetAddress.tryParse(ip.text.trim());
     if (addr == null ||
         addr.type != InternetAddressType.IPv4 ||
@@ -642,7 +655,7 @@ class _RoomScreenState extends State<RoomScreen>
   /// One player slot (0-3). Occupied slots glow in the player's colour and
   /// pulse when READY; empty slots are dashed "WAITING FOR PLAYER..." cards.
   /// AnimatedSwitcher animates join / ready / leave transitions.
-  Widget _playerSlot(Client c, int slot) {
+  Widget _playerSlot(Client c, int slot, {bool showTeam = false}) {
     final matches = c.roster.where((p) => p['id'] == slot);
     final p = matches.isEmpty ? null : matches.first;
     final color = _kPlayerColors[slot];
@@ -746,7 +759,9 @@ class _RoomScreenState extends State<RoomScreen>
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                        "${p['name']}  •  ${slot.isEven ? 'ALPHA' : 'BRAVO'}",
+                        showTeam
+                            ? "${p['name']}  •  ${slot.isEven ? 'ALPHA' : 'BRAVO'}"
+                            : "${p['name']}",
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
@@ -941,12 +956,33 @@ class _RoomScreenState extends State<RoomScreen>
             if (duel)
               const Padding(
                 padding: EdgeInsets.only(top: 5),
-                child: Text('ROOM DUEL: 2-4 players fight, last alive wins the round. Wear/hold your tag (host #0, others #1 #2 #3), ready up, host starts!',
+                child: Text('ROOM DUEL: 2-3 players free-for-all, 4 players = 2v2 ALPHA vs BRAVO (friendly fire off). First team/player to 3 rounds. Face your opponent and CALIBRATE in the arena, then aim + FIRE!',
                     style: TextStyle(
                         color: _kGold,
                         fontWeight: FontWeight.w700,
                         fontSize: 12)),
               ),
+            const SizedBox(height: 10),
+            Wrap(spacing: 6, runSpacing: 6, children: [
+              for (final b in BlasterType.values)
+                ChoiceChip(
+                  label: Text('${b.label} • ${b.role}',
+                      style: const TextStyle(fontSize: 11)),
+                  selected: prefs.blaster == b,
+                  selectedColor: _kNeon.withValues(alpha: 0.25),
+                  backgroundColor: const Color(0xFF0D1930),
+                  side: BorderSide(
+                      color: prefs.blaster == b ? _kNeon : _kPanelEdge),
+                  labelStyle: TextStyle(
+                      fontWeight: FontWeight.w800,
+                      color: prefs.blaster == b ? _kNeon : _kMuted),
+                  onSelected: (_) {
+                    prefs.blaster = b;
+                    prefs.save();
+                    refresh();
+                  },
+                ),
+            ]),
             const SizedBox(height: 10),
             Row(children: [
               const Icon(Icons.sports_esports, color: _kSky, size: 17),
@@ -972,7 +1008,10 @@ class _RoomScreenState extends State<RoomScreen>
             mainAxisSpacing: 10,
             crossAxisSpacing: 10,
             childAspectRatio: 1.42,
-            children: [for (var slot = 0; slot < 4; slot++) _playerSlot(c, slot)],
+            children: [
+              for (var slot = 0; slot < 4; slot++)
+                _playerSlot(c, slot, showTeam: duel && c.roster.length == 4)
+            ],
           )),
       const SizedBox(height: 12),
       // Segmented ready progress.
@@ -1211,8 +1250,9 @@ class _RoomScreenState extends State<RoomScreen>
                   style: const TextStyle(color: _kSky, fontSize: 15)),
             ])),
         const SizedBox(height: 12),
-        for (final data
-            in (c.result!['players'] as List<dynamic>).cast<List<dynamic>>())
+        for (final data in ((c.result!['players'] as List<dynamic>)
+                .cast<List<dynamic>>()
+              ..sort((a, b) => (b[2] as int).compareTo(a[2] as int))))
           Padding(
             padding: const EdgeInsets.only(bottom: 10),
             child: _resultTile(c, data.cast<int>()),
@@ -1230,7 +1270,9 @@ class _RoomScreenState extends State<RoomScreen>
       ]);
 
   Widget _resultTile(Client c, List<int> row) {
-    final name = c.roster.firstWhere((p) => p['id'] == row.first)['name'];
+    // A player who left after END is gone from the roster; never crash.
+    final matches = c.roster.where((p) => p['id'] == row.first);
+    final name = matches.isEmpty ? 'Player ${row.first}' : matches.first['name'];
     final accuracy = row[5] == 0 ? 0 : (100 * row[6] / row[5]).round();
     final badge = row[4] > 0
         ? 'Armor breaker'

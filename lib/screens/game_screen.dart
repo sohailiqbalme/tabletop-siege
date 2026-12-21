@@ -55,6 +55,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   int? drag;
   int nextFire = 0;
   bool inactive = false, finished = false, centered = false;
+  bool _pauseMenuOpen = false;
   late bool live = widget.match != null;
   String hint = '';
   Timer? cue;
@@ -95,6 +96,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   }
 
   void _cue(String message) {
+    if (!mounted) return;
     cue?.cancel();
     setState(() => hint = message);
     cue = Timer(const Duration(milliseconds: 1400), () {
@@ -110,7 +112,8 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _openPauseMenu() async {
-    if (finished) return;
+    if (finished || _pauseMenuOpen) return;
+    _pauseMenuOpen = true;
     _cancel();
     inactive = true;
     camera.pause();
@@ -144,6 +147,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
         ],
       ),
     );
+    _pauseMenuOpen = false;
     if (!mounted) return;
     if (action == 'quit') {
       finished = true;
@@ -310,7 +314,9 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
       aim.pause();
       clap.pause();
       game.pauseEngine();
-    } else if (inactive && !finished) {
+    } else if (inactive && !finished && !_pauseMenuOpen) {
+      // Do not resume under an open pause menu when the app returns
+      // from the background; the menu owns the resume.
       inactive = false;
       clock.reset();
       if (!prefs.arena) camera.resume();

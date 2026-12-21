@@ -99,13 +99,13 @@ class _StartScreenState extends State<StartScreen> {
                           ),
                       ],
                     ),
-                    Image.asset('assets/images/logo.png', height: 118),
+                    Image.asset('assets/images/logo.png', height: 56),
                     const SizedBox(height: 2),
                     const Text(
                       'TABLETOP SIEGE',
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        fontSize: 34,
+                        fontSize: 30,
                         fontWeight: FontWeight.w900,
                         letterSpacing: 2.2,
                         color: Color(0xffffd166),
@@ -124,42 +124,14 @@ class _StartScreenState extends State<StartScreen> {
                         color: Color(0xff34ffa0),
                       ),
                     ),
-                    const SizedBox(height: 8),
-                    SizedBox(
-                      height: 132,
-                      child: Stack(
-                        children: [
-                          Positioned.fill(
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                gradient: const LinearGradient(
-                                  begin: Alignment.topCenter,
-                                  end: Alignment.bottomCenter,
-                                  colors: [
-                                    Color(0x000b1220),
-                                    Color(0xaa234659),
-                                  ],
-                                ),
-                                border: Border.all(
-                                  color: const Color(0x334beaff),
-                                  width: 2.5,
-                                ),
-                                borderRadius: BorderRadius.circular(18),
-                              ),
-                            ),
-                          ),
-                          Align(
-                            alignment: const Alignment(-.68, 0.85),
-                            child: Image.asset('assets/images/tank.png',
-                                height: 122),
-                          ),
-                          Align(
-                            alignment: const Alignment(.63, -.75),
-                            child: Image.asset('assets/images/drone.png',
-                                height: 92),
-                          ),
-                        ],
-                      ),
+                    const SizedBox(height: 2),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Image.asset('assets/images/tank.png', height: 34),
+                        const SizedBox(width: 18),
+                        Image.asset('assets/images/drone.png', height: 30),
+                      ],
                     ),
                     const SizedBox(height: 10),
                     Wrap(
@@ -181,75 +153,119 @@ class _StartScreenState extends State<StartScreen> {
                       ],
                     ),
                     const SizedBox(height: 10),
-                    FilledButton(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: const Color(0xffff5252),
-                        foregroundColor: Colors.white,
-                        minimumSize: const Size(48, 56),
-                      ),
-                      onPressed: widget.onPlay ??
-                          () => Navigator.pushNamed(context, '/game'),
-                      child: const Text(
-                        'PLAY',
-                        style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: 2,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    const Text(
-                      'OFFLINE LAN MULTIPLAYER  •  2–4 PLAYERS',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 12,
-                        letterSpacing: 1.2,
-                        color: Color(0xffadd3ef),
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Wrap(
-                      alignment: WrapAlignment.center,
-                      spacing: 8,
-                      runSpacing: 6,
+                    _modeCard(
+                      index: 0,
+                      title: 'ROOM DUEL 2-4',
+                      subtitle:
+                          'Tagless room fight • 4 = 2v2 • first to 3 • Join uses host code',
+                      color: const Color(0xffff5252),
+                      icon: Icons.flash_on,
                       children: [
-                        OutlinedButton.icon(
-                          onPressed: () => openRoom(true, duel: true),
-                          icon: const Icon(Icons.flash_on, size: 18),
-                          label: const Text('Room Duel 2-4'),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: () => openRoom(true),
-                          icon: const Icon(Icons.wifi_tethering, size: 18),
-                          label: const Text('Create room'),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: () => openRoom(false),
-                          icon: const Icon(Icons.radar, size: 18),
-                          label: const Text('Join room'),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: () => Navigator.push(
-                            context,
-                            MaterialPageRoute<void>(
-                              builder: (_) =>
-                                  const GameScreen(practice: true),
+                        Row(children: [
+                          Expanded(
+                            child: FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: const Color(0xffff5252),
+                                foregroundColor: Colors.white,
+                                minimumSize: const Size(48, 52),
+                              ),
+                              onPressed: () => openRoom(true, duel: true),
+                              icon: const Icon(Icons.flash_on, size: 18),
+                              label: const Text('Room Duel 2-4',
+                                  style:
+                                      TextStyle(fontWeight: FontWeight.w900)),
                             ),
                           ),
-                          icon: const Icon(Icons.timer, size: 18),
-                          label: const Text('Training'),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: () => Navigator.push(
-                            context,
-                            MaterialPageRoute<void>(
-                              builder: (_) => const MarkerArScreen(),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                  minimumSize: const Size(48, 52)),
+                              onPressed: () => openRoom(false),
+                              icon: const Icon(Icons.radar, size: 18),
+                              label: const Text('Join room'),
                             ),
                           ),
-                          icon: const Icon(Icons.qr_code_scanner, size: 18),
-                          label: const Text('Marker AR'),
-                        ),
+                        ]),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    _modeCard(
+                      index: 1,
+                      title: 'TABLETOP DEFENSE',
+                      subtitle: 'Solo waves or squad defense • OFFLINE LAN 2–4 PLAYERS',
+                      color: const Color(0xff34ffa0),
+                      icon: Icons.shield,
+                      children: [
+                        Row(children: [
+                          Expanded(
+                            child: FilledButton(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: const Color(0xffff5252),
+                                foregroundColor: Colors.white,
+                                minimumSize: const Size(48, 56),
+                              ),
+                              onPressed: widget.onPlay ??
+                                  () => Navigator.pushNamed(context, '/game'),
+                              child: const Text(
+                                'PLAY',
+                                style: TextStyle(
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: 2,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                  minimumSize: const Size(48, 56)),
+                              onPressed: () => openRoom(true),
+                              icon: const Icon(Icons.wifi_tethering, size: 18),
+                              label: const Text('Create room'),
+                            ),
+                          ),
+                        ]),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    _modeCard(
+                      index: 2,
+                      title: 'MARKER AR + TRAINING',
+                      subtitle: 'Printed-tag arena and a 20-second aim drill',
+                      color: const Color(0xFF38BDF8),
+                      icon: Icons.qr_code_scanner,
+                      children: [
+                        Row(children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: () => Navigator.push(
+                                context,
+                                MaterialPageRoute<void>(
+                                  builder: (_) => const MarkerArScreen(),
+                                ),
+                              ),
+                              icon: const Icon(Icons.qr_code_scanner, size: 18),
+                              label: const Text('Marker AR'),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: () => Navigator.push(
+                                context,
+                                MaterialPageRoute<void>(
+                                  builder: (_) =>
+                                      const GameScreen(practice: true),
+                                ),
+                              ),
+                              icon: const Icon(Icons.timer, size: 18),
+                              label: const Text('Training'),
+                            ),
+                          ),
+                        ]),
                       ],
                     ),
                     const SizedBox(height: 4),
@@ -297,6 +313,59 @@ class _StartScreenState extends State<StartScreen> {
       ),
     );
   }
+
+  /// One home mode card with a cheap staggered fade/rise entrance.
+  Widget _modeCard({
+    required int index,
+    required String title,
+    required String subtitle,
+    required Color color,
+    required IconData icon,
+    required List<Widget> children,
+  }) =>
+      TweenAnimationBuilder<double>(
+        tween: Tween(begin: 0, end: 1),
+        duration: Duration(milliseconds: 420 + index * 130),
+        curve: Curves.easeOutCubic,
+        builder: (_, t, child) => Opacity(
+          opacity: t,
+          child: Transform.translate(
+              offset: Offset(0, 16 * (1 - t)), child: child),
+        ),
+        child: Container(
+          padding: const EdgeInsets.all(11),
+          decoration: BoxDecoration(
+            color: const Color(0xCC0B1220),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: color.withValues(alpha: 0.65), width: 1.6),
+            boxShadow: [
+              BoxShadow(color: color.withValues(alpha: 0.18), blurRadius: 16)
+            ],
+          ),
+          child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(children: [
+                  Icon(icon, color: color, size: 20),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(title,
+                        style: TextStyle(
+                            color: color,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 1.1)),
+                  ),
+                ]),
+                const SizedBox(height: 3),
+                Text(subtitle,
+                    style: const TextStyle(
+                        fontSize: 11.5, color: Color(0xFFCBD5E1))),
+                const SizedBox(height: 10),
+                ...children,
+              ]),
+        ),
+      );
 }
 
 class _TacticalGridPainter extends CustomPainter {

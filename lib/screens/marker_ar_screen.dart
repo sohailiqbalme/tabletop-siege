@@ -64,7 +64,7 @@ class _MarkerArScreenState extends State<MarkerArScreen>
   final DuelState _duel = DuelState();
   int? _lastTargetId;
   int _shield = 25;
-  int _energy = 100;
+  int _ammo = 12;
   int _timeLeft = 120;
   int _nextFireMs = 0;
   String _feedback = 'Point rear camera at a tag36h11 marker (ID 0, 1, 10, 20)';
@@ -78,7 +78,7 @@ class _MarkerArScreenState extends State<MarkerArScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _timeLeft = widget.mode.defaultDurationSeconds;
-    _energy = _blaster.maxEnergy;
+    _ammo = _blaster.magazineSize;
     if (widget.visionService == null) {
       final fps = _prefs.batterySaver ? 8 : _prefs.detectionFps;
       _vision.start(targetFps: fps);
@@ -129,7 +129,7 @@ class _MarkerArScreenState extends State<MarkerArScreen>
   }
 
   void _startReload() {
-    if (_reloading || _energy >= _blaster.maxEnergy) return;
+    if (_reloading || _ammo >= _blaster.magazineSize) return;
     setState(() {
       _reloading = true;
       _feedback = 'Reloading ${_blaster.label}…';
@@ -140,8 +140,8 @@ class _MarkerArScreenState extends State<MarkerArScreen>
       if (!mounted) return;
       setState(() {
         _reloading = false;
-        _energy = _blaster.maxEnergy;
-        _feedback = '${_blaster.label} charged!';
+        _ammo = _blaster.magazineSize;
+        _feedback = '${_blaster.label} reloaded!';
       });
     });
   }
@@ -200,13 +200,13 @@ class _MarkerArScreenState extends State<MarkerArScreen>
     if (_paused || _ended || _reloading) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now < _nextFireMs) return;
-    if (_energy < _blaster.energyPerShot) {
+    if (_ammo <= 0) {
       _startReload();
       return;
     }
 
     _nextFireMs = now + _blaster.cooldownMs;
-    _energy = math.max(0, _energy - _blaster.energyPerShot);
+    _ammo = math.max(0, _ammo - 1);
     _sfx('fire.wav', volume: 0.9);
 
     final frame = _vision.frameNotifier.value;
@@ -265,8 +265,13 @@ class _MarkerArScreenState extends State<MarkerArScreen>
     if (_prefs.haptic) HapticFeedback.lightImpact();
 
     final headshot = isHeadshotAim(targetCenterY);
-    final killShot = _duel.isKillShot(target.id, headshot: headshot);
-    final damage = _duel.applyShot(target.id, headshot: headshot);
+    final gunDamage = _blaster.duelDamageAt(
+        headshot: headshot,
+        distanceMeters: target.distMeters > 0 ? target.distMeters : null);
+    final killShot =
+        _duel.isKillShot(target.id, headshot: headshot, damageOverride: gunDamage);
+    final damage =
+        _duel.applyShot(target.id, headshot: headshot, damageOverride: gunDamage);
     final pts = damage;
     setState(() {
       _hits++;
@@ -305,7 +310,7 @@ class _MarkerArScreenState extends State<MarkerArScreen>
       _duel.reset();
       _lastTargetId = null;
       _shield = 25;
-      _energy = _blaster.maxEnergy;
+      _ammo = _blaster.magazineSize;
       _timeLeft = widget.mode.defaultDurationSeconds;
       _feedback = 'Rematch ready!';
     });
@@ -546,7 +551,7 @@ class _MarkerArScreenState extends State<MarkerArScreen>
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       LinearProgressIndicator(
-                        value: _energy / _blaster.maxEnergy,
+                        value: _ammo / _blaster.magazineSize,
                         minHeight: 6,
                         backgroundColor: const Color(0xAA0B1220),
                         valueColor: AlwaysStoppedAnimation<Color>(
@@ -561,7 +566,7 @@ class _MarkerArScreenState extends State<MarkerArScreen>
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Text(
-                          '$_feedback   |   ${_blaster.label} $_energy%  Hits: $_hits  Blocked: $_blocked',
+                          '$_feedback   |   ${_blaster.label} ammo $_ammo/${_blaster.magazineSize}  Hits: $_hits  Blocked: $_blocked',
                           textAlign: TextAlign.center,
                           style: const TextStyle(
                               fontSize: 12, color: Colors.white),

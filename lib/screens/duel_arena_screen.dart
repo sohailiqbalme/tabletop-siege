@@ -8,15 +8,23 @@ import 'package:material_ui/material_ui.dart';
 
 import '../game/blaster.dart';
 import '../game/duel.dart';
+import '../game/heading_targeting.dart';
 import '../network/client.dart';
+import '../services/aim_service.dart';
 import '../services/marker_tracker.dart';
 import '../services/native_vision_service.dart';
 import '../services/settings.dart';
 
-/// Room Duel arena: 2-4 players from a LAN room fight each other.
-/// Enemy players are targeted through the marker tag they wear/hold
-/// (host #0, others #1 #2 #3). The host is authoritative for HP/rounds;
-/// every phone shows PUBG-style damage feedback when its player is hit.
+/// Room Duel arena (v6, Light Wars-style): 2-3 players FFA, 4 = 2v2.
+///
+/// Heading targeting: face your opponent / arena centre and tap
+/// CALIBRATE; that direction becomes heading 0. Shots hit inside a
+/// generous cone around the opponent's relative direction and MISS
+/// (with feedback) when aiming away. If heading data is unavailable,
+/// uncalibrated or stale, the v5 centred-aim fallback applies so firing
+/// never does nothing. Marker-tag lock (camera sees the enemy tag near
+/// the crosshair) also counts and enables headshots. Host is
+/// authoritative for cone, gun damage, HP, teams, rounds and the clock.
 class DuelArenaScreen extends StatefulWidget {
   const DuelArenaScreen({super.key, required this.client, this.visionService});
   final Client client;
@@ -31,20 +39,31 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
   late final NativeVisionService _vision =
       widget.visionService ?? NativeVisionService();
   final Settings _prefs = Settings.current;
+  late final AimService _aim =
+      AimService(sensitivity: _prefs.sensitivity, invert: _prefs.invert);
   late final AnimationController _hurt = AnimationController(
       vsync: this, duration: const Duration(milliseconds: 650));
   void Function()? _prevChanged;
-  int _energy = 100;
+  int _ammo = 12;
   bool _reloading = false;
+  bool _aimHeld = false;
+  bool _fireHeld = false;
+  bool _calibrated = false;
+  bool _calibrationDismissed = false;
   int _nextFireMs = 0;
   int _lastEventSeq = -1;
-  int _lastMyHp = DuelMatch.maxHp;
-  String _feedback = 'Aim at an enemy player and FIRE!';
-  String _killFeed = '';
+  int _lastMissSeq = 0;
+  String _feedback = 'Face your opponent, tap CALIBRATE, then FIRE!';
+  final List<String> _killFeed = [];
   int _lastTargetId = -1;
+  int _lastRound = 1;
+  bool _matchSoundPlayed = false;
   int _hitmarkerUntilMs = 0;
-  final Map<int, int> _markerSeenAtMs = {};
+  int _hitDirUntilMs = 0;
+  double _hitDirDeg = 0;
   Timer? _reloadTimer;
+  Timer? _tickTimer;
+  Timer? _fireTimer;
 
   Client get _c => widget.client;
   DuelMatch? get _duel => _c.duel;
@@ -54,16 +73,26 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
   @override
   void initState() {
     super.initState();
-    _energy = _blaster.maxEnergy;
+    _ammo = _blaster.magazineSize;
     _prevChanged = _c.changed;
     _c.changed = () {
       _prevChanged?.call();
       _onDuelUpdate();
     };
+    _aim.select(_prefs.mode);
+    _aim.resume();
     if (widget.visionService == null) {
       _vision.start(
           targetFps: _prefs.batterySaver ? 8 : _prefs.detectionFps);
     }
+    // Heading broadcast (~4/s) + HUD refresh; sensitivity applies live.
+    _tickTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
+      if (!mounted) return;
+      _aim.sensitivity = _prefs.sensitivity;
+      if (_ammo > _blaster.magazineSize) _ammo = _blaster.magazineSize;
+      _c.sendHeading(_aim.myAngle, calibrated: _calibrated);
+      setState(() {});
+    });
     _onDuelUpdate(initial: true);
   }
 
@@ -71,7 +100,10 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
   void dispose() {
     _c.changed = _prevChanged;
     _reloadTimer?.cancel();
+    _tickTimer?.cancel();
+    _fireTimer?.cancel();
     _hurt.dispose();
+    _aim.dispose();
     if (widget.visionService == null) _vision.dispose();
     super.dispose();
   }
@@ -86,8 +118,12 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
     }
   }
 
-  String _nameOf(int id) =>
-      _duel?.player(id)?.name ?? 'Player $id';
+  String _nameOf(int id) => _duel?.player(id)?.name ?? 'Player $id';
+
+  void _pushFeed(String line) {
+    _killFeed.insert(0, line);
+    if (_killFeed.length > 3) _killFeed.removeLast();
+  }
 
   void _onDuelUpdate({bool initial = false}) {
     final d = _duel;
@@ -96,25 +132,42 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
       setState(() {});
       return;
     }
-    final myHp = _me?.hp ?? DuelMatch.maxHp;
+    final myHp = _me?.hp ?? DuelMatch.maxHp; // tracked for transitions
+    if (!initial && d.missSeq != _lastMissSeq && d.lastMissShooter == _c.id) {
+      _feedback = 'MISS — turn toward ${_nameOf(d.lastMissTarget)} and fire!';
+      _pushFeed('You missed ${_nameOf(d.lastMissTarget)} (aiming away)');
+    }
+    _lastMissSeq = d.missSeq;
     final newEvent = d.eventSeq != _lastEventSeq && d.lastTarget >= 0;
     if (!initial && newEvent) {
       if (d.lastEliminated) {
-        _killFeed =
+        _pushFeed(
             '${_nameOf(d.lastShooter)} eliminated ${_nameOf(d.lastTarget)}'
-            '${d.lastHeadshot ? ' (HEADSHOT)' : ''}';
+            '${d.lastHeadshot ? ' (HEADSHOT)' : ''}');
+      } else {
+        _pushFeed(
+            '${_nameOf(d.lastShooter)} hit ${_nameOf(d.lastTarget)} -${d.lastDamage}');
       }
       if (d.lastTarget == _c.id) {
-        // I got hit: blood vignette + blur pulse + shake + sound.
         _hurt.forward(from: 0);
-        _sfx('hit.wav', volume: 1.0);
+        _sfx(d.lastEliminated ? 'siege/defeat.wav' : 'hit.wav', volume: 1.0);
         if (_prefs.haptic) HapticFeedback.heavyImpact();
+        // Hit-direction indicator: where the shooter sits relative to
+        // where I am aiming now (0 = ahead, + = right, 180 = behind).
+        final ids = d.players.keys.toList()..sort();
+        final bearing = relativeBearingDeg(
+            ids.indexOf(_c.id), ids.indexOf(d.lastShooter), ids.length);
+        _hitDirDeg = damageDirectionDeg(
+            victimAimDeg: _aim.myAngle,
+            shooterBearingDeg: bearing,
+            victimCalibrated: _calibrated);
+        _hitDirUntilMs = DateTime.now().millisecondsSinceEpoch + 1000;
         _feedback = d.lastEliminated
             ? 'ELIMINATED by ${_nameOf(d.lastShooter)}!'
             : 'HIT by ${_nameOf(d.lastShooter)}! -${d.lastDamage} HP'
                 '${d.lastHeadshot ? ' HEADSHOT!' : ''}';
       } else if (d.lastShooter == _c.id) {
-        _sfx('hit.wav', volume: 0.8);
+        _sfx(d.lastEliminated ? 'siege/blast.wav' : 'hit.wav', volume: 0.9);
         _feedback = d.lastEliminated
             ? 'KILL! ${_nameOf(d.lastTarget)} eliminated'
             : '${d.lastHeadshot ? 'HEADSHOT' : 'HIT'} '
@@ -122,26 +175,83 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
                 '(${d.player(d.lastTarget)?.hp ?? 0}/100)';
       }
     }
-    if (!initial && myHp > _lastMyHp) {
+    if (_ammo > _blaster.magazineSize) _ammo = _blaster.magazineSize;
+    // New round: refill ammo even if HP never dropped (untouched round
+    // winner used to start the next round with a half-empty magazine),
+    // and drop any reload / held FIRE carried over the break.
+    if (!initial && d.round != _lastRound && d.phase == DuelPhase.fighting) {
       _feedback = 'Round ${d.round} — FIGHT!';
+      _ammo = _blaster.magazineSize;
+      _reloading = false;
+      _reloadTimer?.cancel();
+      _fireHeld = false;
+      _aimHeld = false;
+      _fireTimer?.cancel();
+    }
+    _lastRound = d.round;
+    if (d.phase != DuelPhase.fighting || !(_me?.alive ?? true)) {
+      _fireHeld = false;
+      _aimHeld = false;
+      _fireTimer?.cancel();
+    }
+    if (d.phase == DuelPhase.matchOver) {
+      if (!_matchSoundPlayed) {
+        _matchSoundPlayed = true;
+        if (!initial) {
+          final me = _me;
+          final iWon = d.teamMode
+              ? (me != null && me.team == d.matchWinnerTeam)
+              : d.matchWinner == _c.id;
+          _sfx(iWon ? 'siege/victory.wav' : 'siege/defeat.wav', volume: 1.0);
+        }
+      }
+    } else {
+      _matchSoundPlayed = false;
     }
     _lastEventSeq = d.eventSeq;
-    _lastMyHp = myHp;
+    // myHp kept in sync via _me on every snapshot.
+    assert(myHp >= 0);
     setState(() {});
   }
 
-  void _startReload() {
-    if (_reloading || _energy >= _blaster.maxEnergy) return;
+  void _calibrate() {
+    _aim.recenter();
+    setState(() {
+      _calibrated = true;
+      _calibrationDismissed = true;
+      _feedback = 'Calibrated! Aim at your opponent and FIRE!';
+    });
+    _c.sendHeading(0, calibrated: true);
+    if (_prefs.haptic) HapticFeedback.mediumImpact();
+  }
+
+  void _startReload({bool auto = false}) {
+    if (_reloading) return;
+    final d = _duel;
+    if (d == null || d.phase != DuelPhase.fighting || !(_me?.alive ?? false)) {
+      if (!auto) {
+        setState(() => _feedback = 'Reload when the next round starts.');
+      }
+      return;
+    }
+    if (_ammo >= _blaster.magazineSize) {
+      if (!auto) setState(() => _feedback = 'Magazine full — FIRE!');
+      return;
+    }
+    // Capture the gun being reloaded: switching guns mid-reload must not
+    // conjure a bigger magazine than the one that was reloaded.
+    final reloadingGun = _blaster;
     setState(() {
       _reloading = true;
-      _feedback = 'Reloading ${_blaster.label}…';
+      _feedback = 'Reloading ${reloadingGun.label}…';
     });
     _reloadTimer?.cancel();
-    _reloadTimer = Timer(Duration(milliseconds: _blaster.reloadMs), () {
+    _reloadTimer = Timer(Duration(milliseconds: reloadingGun.reloadMs), () {
       if (!mounted) return;
       setState(() {
         _reloading = false;
-        _energy = _blaster.maxEnergy;
+        _ammo = math.min(reloadingGun.magazineSize, _blaster.magazineSize);
+        _feedback = '${_blaster.label} reloaded — FIGHT!';
       });
     });
   }
@@ -157,14 +267,20 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
     }
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now < _nextFireMs) return;
-    if (_energy < _blaster.energyPerShot) {
+    if (_ammo <= 0) {
       _startReload();
       return;
     }
     _nextFireMs = now + _blaster.cooldownMs;
-    setState(() => _energy = math.max(0, _energy - _blaster.energyPerShot));
+    setState(() => _ammo = math.max(0, _ammo - 1));
     _sfx('fire.wav', volume: 0.95);
     if (_prefs.haptic) HapticFeedback.lightImpact();
+    if (_ammo == 0) {
+      // Auto-reload after the last round so the demo never stalls.
+      Future<void>.delayed(const Duration(milliseconds: 250), () {
+        if (mounted) _startReload(auto: true);
+      });
+    }
 
     final frame = _vision.frameNotifier.value;
     final tracker = _vision.markerTracker;
@@ -176,15 +292,15 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
       if (det.id == _c.id || det.id > 3) continue;
       final enemy = d.player(det.id);
       if (enemy == null || !enemy.alive) continue;
+      if (d.teamMode && enemy.team >= 0 && enemy.team == me.team) continue;
       sawEnemyMarker = true;
-      _markerSeenAtMs[det.id] = now;
       final (dxPt, dyPt) =
           transformNormalizedPoint(det.cx, det.cy, frame.rotationDeg);
       final dx = dxPt - 0.5;
       final dy = dyPt - 0.5;
       final dist = math.sqrt(dx * dx + dy * dy);
-      // Generous whole-body zone: anywhere near the enemy counts.
-      final aimRadius = 0.48 + (_blaster.hitBonusDegrees * 0.015);
+      final aimRadius =
+          0.48 + (_blaster.hitBonusDegrees * 0.015) + (_aimHeld ? 0.05 : 0);
       if (dist < aimRadius && dist < best) {
         best = dist;
         target = det;
@@ -196,10 +312,9 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
       return;
     }
     if (target == null) {
-      // Light Wars-style fallback: no marker tag detected (not worn/printed
-      // or camera missed it). Firing at the enemy in front of you still
-      // counts as a body hit on your current opponent, so a real fight
-      // never becomes firing with zero damage.
+      // Tagless heading targeting: host applies the cone (or v5 fallback
+      // when uncalibrated/stale). Local pre-check only picks the feedback
+      // text; the claim always goes to the host.
       final victimId = pickFallbackTarget(d, _c.id, _lastTargetId);
       if (victimId == null) {
         setState(() => _feedback = 'No alive opponent.');
@@ -207,11 +322,34 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
       }
       final victim = d.player(victimId)!;
       _lastTargetId = victim.id;
-      _hitmarkerUntilMs = now + 350;
-      setState(() => _feedback =
-          'HIT ${victim.name} -${DuelMatch.bodyDamage} HP '
-          '(${math.max(0, victim.hp - DuelMatch.bodyDamage)}/100)');
-      _c.duelHit(victim.id, headshot: false);
+      final ids = d.players.keys.toList()..sort();
+      final bearing = relativeBearingDeg(
+          ids.indexOf(_c.id), ids.indexOf(victim.id), ids.length);
+      final verdict = evaluateHeadingShot(
+        aimHeadingDeg: _aim.myAngle,
+        targetDirectionDeg: bearing,
+        coneDeg: defaultConeDeg +
+            _blaster.hitBonusDegrees +
+            (_aimHeld ? 8 : 0),
+        calibrated: _calibrated,
+        sampleAgeMs: _aim.headingAgeMs(now),
+      );
+      final damage = _blaster.duelDamageAt(headshot: false);
+      if (verdict.isHit) {
+        _hitmarkerUntilMs = now + 350;
+        setState(() => _feedback =
+            'HIT ${victim.name} -$damage HP '
+            '(${math.max(0, victim.hp - damage)}/100)');
+      } else {
+        setState(() => _feedback =
+            'MISS — you are aiming away from ${victim.name}! Turn toward them.');
+      }
+      _c.duelHit(victim.id,
+          headshot: false,
+          headingDeg: _aim.myAngle,
+          calibrated: _calibrated,
+          blasterIndex: _blaster.index,
+          aimHeld: _aimHeld);
       return;
     }
     // Cover occlusion: a registered cover tag in front blocks the shot.
@@ -228,13 +366,110 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
       }
     }
     final headshot = isHeadshotAim(targetCenterY);
-    final damage = headshot ? DuelMatch.headshotDamage : DuelMatch.bodyDamage;
+    final damage = _blaster.duelDamageAt(
+        headshot: headshot,
+        distanceMeters: target.distMeters > 0 ? target.distMeters : null);
     _lastTargetId = target.id;
     _hitmarkerUntilMs = now + 350;
     setState(() => _feedback =
         '${headshot ? 'HEADSHOT' : 'HIT'} ${_nameOf(target!.id)} '
         '-$damage HP (${math.max(0, (d.player(target.id)?.hp ?? 100) - damage)}/100)');
-    _c.duelHit(target.id, headshot: headshot);
+    _c.duelHit(target.id,
+        headshot: headshot,
+        headingDeg: _aim.myAngle,
+        calibrated: _calibrated,
+        blasterIndex: _blaster.index,
+        distanceMeters: target.distMeters > 0 ? target.distMeters : null,
+        aimHeld: _aimHeld,
+        markerLock: true);
+  }
+
+  bool get _canFight =>
+      _duel?.phase == DuelPhase.fighting && (_me?.alive ?? false);
+
+  /// Honest target indicator for the HUD: LOCKED only when a marker tag
+  /// is inside the aim radius or the calibrated heading cone covers the
+  /// target; a clear MISS ZONE otherwise; TARGET for centred-aim mode.
+  (String, Color, bool) _lockInfo() {
+    final d = _duel;
+    final me = _me;
+    if (d == null || me == null || d.phase != DuelPhase.fighting) {
+      return ('', Colors.white, false);
+    }
+    if (!me.alive) return ('ELIMINATED — spectating', Colors.redAccent, false);
+    final frame = _vision.frameNotifier.value;
+    DetectedMarker? best;
+    var bestDist = double.infinity;
+    var sawEnemy = false;
+    for (final det in frame.markers) {
+      if (det.id == _c.id || det.id > 3) continue;
+      final enemy = d.player(det.id);
+      if (enemy == null || !enemy.alive) continue;
+      if (d.teamMode && enemy.team >= 0 && enemy.team == me.team) continue;
+      sawEnemy = true;
+      final (dxPt, dyPt) =
+          transformNormalizedPoint(det.cx, det.cy, frame.rotationDeg);
+      final dx = dxPt - 0.5;
+      final dy = dyPt - 0.5;
+      final dist = math.sqrt(dx * dx + dy * dy);
+      final aimRadius =
+          0.48 + (_blaster.hitBonusDegrees * 0.015) + (_aimHeld ? 0.05 : 0);
+      if (dist < aimRadius && dist < bestDist) {
+        bestDist = dist;
+        best = det;
+      }
+    }
+    if (best != null) {
+      return ('LOCKED: ${_nameOf(best.id)}', const Color(0xFF34FFA0), true);
+    }
+    if (sawEnemy) {
+      return ('MISS ZONE — aim closer to their body', const Color(0xFFFACC15), false);
+    }
+    final victimId = pickFallbackTarget(d, _c.id, _lastTargetId);
+    if (victimId == null) {
+      return ('NO TARGET — no alive opponent', const Color(0xFF94A3B8), false);
+    }
+    final victim = d.player(victimId)!;
+    final ids = d.players.keys.toList()..sort();
+    final bearing = relativeBearingDeg(
+        ids.indexOf(_c.id), ids.indexOf(victim.id), ids.length);
+    final verdict = evaluateHeadingShot(
+      aimHeadingDeg: _aim.myAngle,
+      targetDirectionDeg: bearing,
+      coneDeg:
+          defaultConeDeg + _blaster.hitBonusDegrees + (_aimHeld ? 8 : 0),
+      calibrated: _calibrated,
+      sampleAgeMs: _aim.headingAgeMs(DateTime.now().millisecondsSinceEpoch),
+    );
+    return switch (verdict.outcome) {
+      HeadingShotOutcome.coneHit =>
+        ('LOCKED: ${victim.name}', const Color(0xFF34FFA0), true),
+      HeadingShotOutcome.coneMiss => (
+          'MISS ZONE — turn toward ${victim.name}',
+          const Color(0xFFFACC15),
+          false
+        ),
+      HeadingShotOutcome.fallbackHit => (
+          'TARGET: ${victim.name} • centred aim',
+          const Color(0xFF38BDF8),
+          false
+        ),
+    };
+  }
+
+  void _fireDown() {
+    _fireHeld = true;
+    _fire();
+    _fireTimer?.cancel();
+    _fireTimer =
+        Timer.periodic(Duration(milliseconds: _blaster.cooldownMs), (_) {
+      if (_fireHeld) _fire();
+    });
+  }
+
+  void _fireUp() {
+    _fireHeld = false;
+    _fireTimer?.cancel();
   }
 
   @override
@@ -243,13 +478,15 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
     final me = _me;
     final myHp = me?.hp ?? DuelMatch.maxHp;
     final lowHp = me != null && me.alive && myHp <= 30;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final flashScale = _prefs.reducedFlash ? 0.35 : 1.0;
     return Scaffold(
       backgroundColor: const Color(0xFF070D18),
       body: AnimatedBuilder(
         animation: _hurt,
         builder: (context, child) {
           final t = _hurt.value;
-          final shake = t == 0 || t == 1
+          final shake = (t == 0 || t == 1 || _prefs.reducedFlash)
               ? 0.0
               : math.sin(t * math.pi * 8) * 10 * (1 - t);
           return Transform.translate(offset: Offset(shake, shake * 0.6), child: child);
@@ -257,23 +494,30 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
         child: Stack(
           fit: StackFit.expand,
           children: [
-            ValueListenableBuilder<int?>(
-              valueListenable: _vision.textureIdNotifier,
-              builder: (_, textureId, __) {
-                if (textureId == null) {
-                  return const ColoredBox(
-                    color: Color(0xFF0B1220),
-                    child: Center(
-                      child: Text(
-                        'CAMERA PREVIEW\nGrant camera permission to target enemy tags',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(color: Color(0xFF94A3B8)),
-                      ),
-                    ),
-                  );
-                }
-                return Texture(textureId: textureId);
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onPanUpdate: (details) {
+                final w = MediaQuery.sizeOf(context).width;
+                _aim.addDragDelta(details.delta.dx, w, details.delta.dy);
               },
+              child: ValueListenableBuilder<int?>(
+                valueListenable: _vision.textureIdNotifier,
+                builder: (_, textureId, __) {
+                  if (textureId == null) {
+                    return const ColoredBox(
+                      color: Color(0xFF0B1220),
+                      child: Center(
+                        child: Text(
+                          'CAMERA PREVIEW\nGrant camera permission to target enemy tags',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: Color(0xFF94A3B8)),
+                        ),
+                      ),
+                    );
+                  }
+                  return Texture(textureId: textureId);
+                },
+              ),
             ),
             IgnorePointer(
               child: ValueListenableBuilder<VisionFrame>(
@@ -283,23 +527,33 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
                     frame: frame,
                     duel: d,
                     myId: _c.id,
-                    reticleColor: Color(_blaster.colorArgb),
-                    hitmarker: DateTime.now().millisecondsSinceEpoch < _hitmarkerUntilMs,
+                    reticleColor: _lockInfo().$3
+                        ? const Color(0xFF34FFA0)
+                        : Color(_blaster.colorArgb),
+                    hitmarker: nowMs < _hitmarkerUntilMs,
+                    aimHeld: _aimHeld,
                   ),
                 ),
               ),
             ),
+            // Hit-direction arc (red, points where damage came from).
+            if (nowMs < _hitDirUntilMs)
+              IgnorePointer(
+                child: CustomPaint(
+                    painter: _HitDirectionPainter(directionDeg: _hitDirDeg)),
+              ),
             // PUBG-style damage feedback: blood vignette + blur pulse.
             IgnorePointer(
               child: AnimatedBuilder(
                 animation: _hurt,
                 builder: (_, __) {
                   final t = _hurt.value;
-                  final flash = t == 0 ? 0.0 : (1 - t) * 0.85;
-                  final strength = math.max(flash, lowHp ? 0.45 : 0.0);
+                  final flash = (t == 0 ? 0.0 : (1 - t) * 0.85) * flashScale;
+                  final strength =
+                      math.max(flash, lowHp ? 0.45 * flashScale : 0.0);
                   if (strength <= 0) return const SizedBox.shrink();
                   return Stack(fit: StackFit.expand, children: [
-                    if (flash > 0.05)
+                    if (flash > 0.05 && !_prefs.reducedFlash)
                       BackdropFilter(
                         filter: ui.ImageFilter.blur(
                             sigmaX: 6 * flash, sigmaY: 6 * flash),
@@ -338,26 +592,83 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
                       children: [
                         Wrap(spacing: 6, runSpacing: 6, children: [
                           _badge(
-                              'ROUND ${d?.round ?? 1} • FIRST TO 3',
+                              d?.teamMode == true
+                                  ? 'ROUND ${d?.round ?? 1} • 2v2 FIRST TO 3'
+                                  : 'ROUND ${d?.round ?? 1} • FIRST TO 3',
                               const Color(0xFFFACC15)),
-                          _badge('YOU #${_c.id}  HP $myHp/100',
+                          _badge(
+                              '⏱ ${formatClock(d?.timeLeftSec ?? DuelMatch.roundLimitSec)}',
+                              (d?.timeLeftSec ?? 99) <= 15
+                                  ? Colors.redAccent
+                                  : Colors.white),
+                          _badge(
+                              'YOU #${_c.id}${me != null && me.team >= 0 ? ' ${DuelMatch.teamLabel(me.team)}' : ''} HP $myHp/100',
                               lowHp ? Colors.redAccent : const Color(0xFF4ADE80)),
-                          if (_killFeed.isNotEmpty)
-                            _badge(_killFeed, const Color(0xFFFF8A80)),
+                          _badge(
+                              _calibrated
+                                  ? 'HEADING ${_aim.myAngle.round()}°'
+                                  : 'NOT CALIBRATED',
+                              _calibrated
+                                  ? const Color(0xFF38BDF8)
+                                  : const Color(0xFFFACC15)),
+                          if (d?.teamMode == true)
+                            _badge(
+                                'ALPHA ${d!.teamRoundWins[0]} — ${d.teamRoundWins[1]} BRAVO',
+                                const Color(0xFF38BDF8)),
                         ]),
                         const SizedBox(height: 6),
                         if (d != null)
                           Wrap(spacing: 6, runSpacing: 6, children: [
                             for (final p in d.players.values)
                               _badge(
-                                '${p.id == _c.id ? 'YOU' : p.name} #${p.id} '
+                                '${p.id == _c.id ? 'YOU' : p.name} #${p.id}'
+                                '${p.team >= 0 ? ' ${DuelMatch.teamLabel(p.team)}' : ''} '
                                 '${p.alive ? 'HP ${p.hp}' : 'DEAD'} '
                                 '• Wins ${p.roundWins} • Kills ${p.kills}',
-                                p.alive
-                                    ? Colors.white
-                                    : const Color(0xFF94A3B8),
+                                !p.alive
+                                    ? const Color(0xFF94A3B8)
+                                    : (d.teamMode &&
+                                            me != null &&
+                                            p.team == me.team &&
+                                            p.id != _c.id)
+                                        ? const Color(0xFF4ADE80)
+                                        : Colors.white,
                               ),
                           ]),
+                        const SizedBox(height: 6),
+                        ValueListenableBuilder<VisionFrame>(
+                          valueListenable: _vision.frameNotifier,
+                          builder: (_, __, ___) {
+                            final (label, color, locked) = _lockInfo();
+                            if (label.isEmpty) return const SizedBox.shrink();
+                            return Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 5),
+                              decoration: BoxDecoration(
+                                color: const Color(0xCC0B1220),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(
+                                    color: color, width: locked ? 2 : 1.2),
+                                boxShadow: locked
+                                    ? [
+                                        BoxShadow(
+                                            color: color.withValues(alpha: 0.45),
+                                            blurRadius: 12)
+                                      ]
+                                    : null,
+                              ),
+                              child: Text(
+                                locked ? '◎ $label' : label,
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                    color: color,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: 0.6),
+                              ),
+                            );
+                          },
+                        ),
                         const SizedBox(height: 6),
                         LinearProgressIndicator(
                           value: myHp / DuelMatch.maxHp,
@@ -366,84 +677,124 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
                           valueColor: AlwaysStoppedAnimation<Color>(
                               lowHp ? Colors.red : const Color(0xFF4ADE80)),
                         ),
+                        if (_killFeed.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          for (final line in _killFeed)
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: _badge(line, const Color(0xFFFF8A80)),
+                            ),
+                        ],
                       ],
                     ),
-                    if (d?.phase == DuelPhase.roundOver)
-                      _banner(
-                        '${_nameOf(d!.roundWinner)} WINS ROUND ${d.round}!\n'
+                    if (!_calibrationDismissed &&
+                        d?.phase == DuelPhase.fighting)
+                      _rise(_calibrationCard())
+                    else if (d?.phase == DuelPhase.roundOver)
+                      _rise(_banner(
+                        '${d!.teamMode && d.roundWinnerTeam >= 0 ? '${DuelMatch.teamLabel(d.roundWinnerTeam)} WINS' : '${_nameOf(d.roundWinner)} WINS'} ROUND ${d.round}!\n'
                         'Next round in ${_c.duelCountdown}…',
                         const Color(0xFFFACC15),
-                      )
+                      ))
                     else if (d?.phase == DuelPhase.matchOver)
-                      Column(mainAxisSize: MainAxisSize.min, children: [
-                        _banner(
-                          '🏆 ${_nameOf(d!.matchWinner)} WINS THE MATCH!\n'
-                          '${d.players.values.map((p) => '${p.name}: ${p.roundWins} round wins, ${p.kills} kills').join('\n')}',
-                          const Color(0xFF34FFA0),
-                        ),
-                        const SizedBox(height: 10),
-                        if (_c.host != null)
-                          FilledButton(
-                            onPressed: _c.host!.rematch,
-                            child: const Text('Back to lobby / Rematch'),
-                          )
-                        else
-                          const Text('Host can reopen the lobby for a rematch.',
-                              style: TextStyle(color: Colors.white)),
-                      ])
+                      _rise(_podium(d!))
                     else if (me != null && !me.alive)
-                      _banner('ELIMINATED\nSpectating — last player alive wins the round',
+                      _banner('ELIMINATED\nSpectating — last player/team alive wins the round',
                           Colors.redAccent),
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        LinearProgressIndicator(
-                          value: _energy / _blaster.maxEnergy,
-                          minHeight: 6,
-                          backgroundColor: const Color(0xAA0B1220),
-                          valueColor: AlwaysStoppedAnimation<Color>(
-                              Color(_blaster.colorArgb)),
-                        ),
-                        const SizedBox(height: 4),
                         Container(
                           padding: const EdgeInsets.symmetric(
                               horizontal: 10, vertical: 6),
                           decoration: BoxDecoration(
                             color: const Color(0xCC0B1220),
                             borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                                color: Color(_blaster.colorArgb)
+                                    .withValues(alpha: 0.6)),
                           ),
                           child: Text(
-                            '$_feedback   |   ${_blaster.label} $_energy%',
+                            _feedback,
                             textAlign: TextAlign.center,
                             style: const TextStyle(
-                                fontSize: 12, color: Colors.white),
+                                fontSize: 13,
+                                color: Colors.white,
+                                fontWeight: FontWeight.w700),
                           ),
                         ),
                         const SizedBox(height: 8),
-                        Wrap(
-                          alignment: WrapAlignment.spaceBetween,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            OutlinedButton.icon(
-                              onPressed: _startReload,
-                              icon: const Icon(Icons.bolt, size: 16),
-                              label:
-                                  Text(_reloading ? 'Reloading…' : 'Reload'),
-                            ),
-                            FilledButton.icon(
-                              style: FilledButton.styleFrom(
-                                backgroundColor: const Color(0xFFFF4D2E),
-                                foregroundColor: Colors.white,
-                                minimumSize: const Size(130, 56),
+                        Builder(builder: (context) {
+                          final aimRing = _ringButton(
+                            label: 'AIM',
+                            icon: Icons.center_focus_strong,
+                            color: const Color(0xFF38BDF8),
+                            active: _aimHeld && _canFight,
+                            size: 84,
+                            onDown: () {
+                              if (_canFight) {
+                                setState(() => _aimHeld = true);
+                              }
+                            },
+                            onUp: () => setState(() => _aimHeld = false),
+                          );
+                          final fireRing = _ringButton(
+                            label: 'FIRE',
+                            icon: Icons.gps_fixed,
+                            color: const Color(0xFFFF4D2E),
+                            active: _fireHeld && _canFight,
+                            size: 104,
+                            onDown: _fireDown,
+                            onUp: _fireUp,
+                          );
+                          final centre =
+                              Column(mainAxisSize: MainAxisSize.min, children: [
+                              Text(
+                                _reloading
+                                    ? 'RELOADING…'
+                                    : '${_blaster.label}  $_ammo/${_blaster.magazineSize}',
+                                style: TextStyle(
+                                    color: _ammo == 0
+                                        ? Colors.redAccent
+                                        : Colors.white,
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w900),
                               ),
-                              onPressed: _fire,
-                              icon: const Icon(Icons.gps_fixed),
-                              label: const Text('FIRE',
-                                  style:
-                                      TextStyle(fontWeight: FontWeight.w900)),
-                            ),
-                          ],
-                        ),
+                              const SizedBox(height: 4),
+                              SizedBox(
+                                width: 110,
+                                child: LinearProgressIndicator(
+                                  value: _ammo / _blaster.magazineSize,
+                                  minHeight: 6,
+                                  backgroundColor: const Color(0xAA0B1220),
+                                  valueColor: AlwaysStoppedAnimation<Color>(
+                                      Color(_blaster.colorArgb)),
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Row(mainAxisSize: MainAxisSize.min, children: [
+                                OutlinedButton.icon(
+                                  onPressed: _startReload,
+                                  icon: const Icon(Icons.refresh, size: 15),
+                                  label: const Text('Reload'),
+                                ),
+                                const SizedBox(width: 6),
+                                OutlinedButton.icon(
+                                  onPressed: _calibrate,
+                                  icon: const Icon(Icons.explore, size: 15),
+                                  label: const Text('Calibrate'),
+                                ),
+                              ]),
+                            ]);
+                          // Left-handed setting swaps AIM/FIRE sides.
+                          return Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: _prefs.mirror
+                                ? [fireRing, centre, aimRing]
+                                : [aimRing, centre, fireRing],
+                          );
+                        }),
                       ],
                     ),
                   ],
@@ -455,6 +806,187 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
       ),
     );
   }
+
+  /// Cheap one-shot fade/rise entrance (no controller to leak).
+  Widget _rise(Widget child) => TweenAnimationBuilder<double>(
+        tween: Tween(begin: 0, end: 1),
+        duration: const Duration(milliseconds: 380),
+        curve: Curves.easeOutCubic,
+        builder: (_, t, inner) => Opacity(
+          opacity: t,
+          child: Transform.translate(
+              offset: Offset(0, 14 * (1 - t)), child: inner),
+        ),
+        child: child,
+      );
+
+  /// Match-over podium: sorted standings + one-tap rematch for the host.
+  Widget _podium(DuelMatch d) {
+    final standings = d.players.values.toList()
+      ..sort((a, b) {
+        final wins = d.teamMode
+            ? d.teamRoundWins[b.team.clamp(0, 1)]
+                .compareTo(d.teamRoundWins[a.team.clamp(0, 1)])
+            : b.roundWins.compareTo(a.roundWins);
+        return wins != 0 ? wins : b.kills.compareTo(a.kills);
+      });
+    const medals = ['🥇', '🥈', '🥉', '4.'];
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xE60B1220),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFF34FFA0), width: 2),
+        boxShadow: const [BoxShadow(color: Color(0x5534FFA0), blurRadius: 24)],
+      ),
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        Text(
+          d.teamMode && d.matchWinnerTeam >= 0
+              ? '🏆 TEAM ${DuelMatch.teamLabel(d.matchWinnerTeam)} WINS THE MATCH!'
+              : '🏆 ${_nameOf(d.matchWinner)} WINS THE MATCH!',
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+              color: Color(0xFF34FFA0),
+              fontSize: 19,
+              fontWeight: FontWeight.w900),
+        ),
+        if (d.teamMode)
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Text('ALPHA ${d.teamRoundWins[0]} — ${d.teamRoundWins[1]} BRAVO',
+                style: const TextStyle(
+                    color: Color(0xFF38BDF8), fontWeight: FontWeight.w800)),
+          ),
+        const SizedBox(height: 10),
+        for (var i = 0; i < standings.length; i++)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 2),
+            child: Row(children: [
+              SizedBox(
+                  width: 34,
+                  child: Text(medals[i.clamp(0, 3)],
+                      style: const TextStyle(fontSize: 16))),
+              Expanded(
+                child: Text(
+                  '${standings[i].name}'
+                  '${d.teamMode ? ' (${DuelMatch.teamLabel(standings[i].team)})' : ''}'
+                  '${standings[i].id == _c.id ? ' — YOU' : ''}',
+                  style: TextStyle(
+                      color: standings[i].id == _c.id
+                          ? const Color(0xFF34FFA0)
+                          : Colors.white,
+                      fontWeight: FontWeight.w800),
+                ),
+              ),
+              Text(
+                '${standings[i].roundWins} wins • ${standings[i].kills} kills',
+                style:
+                    const TextStyle(color: Color(0xFFCBD5E1), fontSize: 12),
+              ),
+            ]),
+          ),
+        const SizedBox(height: 12),
+        if (_c.host != null)
+          FilledButton.icon(
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFFFF4D2E),
+              foregroundColor: Colors.white,
+              minimumSize: const Size(240, 54),
+            ),
+            onPressed: _c.host!.rematch,
+            icon: const Icon(Icons.replay),
+            label: const Text('REMATCH — back to lobby',
+                style: TextStyle(fontWeight: FontWeight.w900)),
+          )
+        else
+          const Text('Waiting for the host to tap REMATCH…',
+              style: TextStyle(color: Colors.white)),
+      ]),
+    );
+  }
+
+  Widget _calibrationCard() => Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: const Color(0xE60B1220),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: const Color(0xFF38BDF8), width: 2),
+        ),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const Text('🎯 CALIBRATE HEADING',
+              style: TextStyle(
+                  color: Color(0xFF38BDF8),
+                  fontSize: 18,
+                  fontWeight: FontWeight.w900)),
+          const SizedBox(height: 6),
+          const Text(
+            'Face your opponent / the arena centre, hold the phone steady, '
+            'then tap CALIBRATE. Turning away from them will MISS.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Colors.white, fontSize: 13),
+          ),
+          const SizedBox(height: 10),
+          FilledButton.icon(
+            style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFF0284C7),
+                foregroundColor: Colors.white,
+                minimumSize: const Size(200, 52)),
+            onPressed: _calibrate,
+            icon: const Icon(Icons.explore),
+            label: const Text('CALIBRATE',
+                style: TextStyle(fontWeight: FontWeight.w900)),
+          ),
+          TextButton(
+            onPressed: () => setState(() {
+              _calibrationDismissed = true;
+              _feedback = 'Centred-aim mode: FIRE hits your opponent.';
+            }),
+            child: const Text('Skip — use centred aim'),
+          ),
+        ]),
+      );
+
+  Widget _ringButton({
+    required String label,
+    required IconData icon,
+    required Color color,
+    required bool active,
+    required double size,
+    required VoidCallback onDown,
+    required VoidCallback onUp,
+  }) =>
+      GestureDetector(
+        onTapDown: (_) => onDown(),
+        onTapUp: (_) => onUp(),
+        onTapCancel: onUp,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          width: size,
+          height: size,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: color.withValues(alpha: active ? 0.45 : 0.18),
+            border: Border.all(color: color, width: active ? 4 : 2.5),
+            boxShadow: [
+              BoxShadow(
+                  color: color.withValues(alpha: active ? 0.7 : 0.35),
+                  blurRadius: active ? 22 : 10)
+            ],
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, color: Colors.white, size: size * 0.3),
+              Text(label,
+                  style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w900,
+                      fontSize: 15,
+                      letterSpacing: 1.2)),
+            ],
+          ),
+        ),
+      );
 
   Widget _badge(String text, Color color) => Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -482,6 +1014,32 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
       );
 }
 
+/// Red arc around the crosshair pointing toward incoming damage:
+/// 0 deg = ahead (top), +90 = right, 180 = behind (bottom).
+class _HitDirectionPainter extends CustomPainter {
+  _HitDirectionPainter({required this.directionDeg});
+  final double directionDeg;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = math.min(size.width, size.height) * 0.32;
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 10
+      ..strokeCap = StrokeCap.round
+      ..color = Colors.redAccent.withValues(alpha: 0.9);
+    // Canvas angle 0 = +x axis; ahead (up) is -90 deg.
+    final mid = (directionDeg - 90) * math.pi / 180;
+    canvas.drawArc(Rect.fromCircle(center: center, radius: radius),
+        mid - 0.45, 0.9, false, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _HitDirectionPainter old) =>
+      old.directionDeg != directionDeg;
+}
+
 class _DuelOverlayPainter extends CustomPainter {
   _DuelOverlayPainter({
     required this.frame,
@@ -489,24 +1047,27 @@ class _DuelOverlayPainter extends CustomPainter {
     required this.myId,
     required this.reticleColor,
     this.hitmarker = false,
+    this.aimHeld = false,
   });
   final VisionFrame frame;
   final DuelMatch? duel;
   final int myId;
   final Color reticleColor;
   final bool hitmarker;
+  final bool aimHeld;
 
   @override
   void paint(Canvas canvas, Size size) {
     final cx = size.width * 0.5;
     final cy = size.height * 0.5;
+    final r = aimHeld ? 13.0 : 24.0; // AIM hold steadies/shrinks crosshair
     final reticle = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 2
+      ..strokeWidth = aimHeld ? 3 : 2
       ..color = reticleColor;
-    canvas.drawCircle(Offset(cx, cy), 24, reticle);
-    canvas.drawLine(Offset(cx - 34, cy), Offset(cx + 34, cy), reticle);
-    canvas.drawLine(Offset(cx, cy - 34), Offset(cx, cy + 34), reticle);
+    canvas.drawCircle(Offset(cx, cy), r, reticle);
+    canvas.drawLine(Offset(cx - r - 10, cy), Offset(cx + r + 10, cy), reticle);
+    canvas.drawLine(Offset(cx, cy - r - 10), Offset(cx, cy + r + 10), reticle);
     if (hitmarker) {
       final hm = Paint()
         ..style = PaintingStyle.stroke
@@ -518,15 +1079,24 @@ class _DuelOverlayPainter extends CustomPainter {
       }
     }
 
+    final me = duel?.player(myId);
     for (final det in frame.markers) {
       if (det.id > 3) continue;
       final enemy = duel?.player(det.id);
       final isMe = det.id == myId;
+      final isTeammate = !isMe &&
+          duel?.teamMode == true &&
+          me != null &&
+          enemy != null &&
+          enemy.team >= 0 &&
+          enemy.team == me.team;
       final color = isMe
           ? const Color(0xFF38BDF8)
-          : (enemy?.alive ?? true)
-              ? Colors.redAccent
-              : const Color(0xFF94A3B8);
+          : isTeammate
+              ? const Color(0xFF4ADE80)
+              : (enemy?.alive ?? true)
+                  ? Colors.redAccent
+                  : const Color(0xFF94A3B8);
       final (tx, ty) =
           transformNormalizedPoint(det.cx, det.cy, frame.rotationDeg);
       final center = Offset(tx * size.width, ty * size.height);
@@ -540,7 +1110,7 @@ class _DuelOverlayPainter extends CustomPainter {
       final label = isMe
           ? 'YOU #${det.id}'
           : '${enemy?.name ?? 'Player ${det.id}'} #${det.id} '
-              'HP ${enemy?.hp ?? 100}';
+              'HP ${enemy?.hp ?? 100}${isTeammate ? ' TEAM' : ''}';
       final tp = TextPainter(
         text: TextSpan(
           text: label,
@@ -554,7 +1124,6 @@ class _DuelOverlayPainter extends CustomPainter {
         textDirection: TextDirection.ltr,
       )..layout();
       tp.paint(canvas, Offset(center.dx - tp.width / 2, center.dy - 58));
-      // HP bar above the enemy body/tag.
       if (!isMe && enemy != null) {
         const w = 76.0;
         final left = center.dx - w / 2;
@@ -572,5 +1141,9 @@ class _DuelOverlayPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _DuelOverlayPainter old) =>
-      old.frame != frame || old.duel != duel || old.myId != myId || old.hitmarker != hitmarker;
+      old.frame != frame ||
+      old.duel != duel ||
+      old.myId != myId ||
+      old.hitmarker != hitmarker ||
+      old.aimHeld != aimHeld;
 }

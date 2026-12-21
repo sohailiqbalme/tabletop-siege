@@ -106,7 +106,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ],
         ),
         const SizedBox(height: 12),
-        Text('Sensitivity  ${s.sensitivity.toStringAsFixed(1)}×'),
+        Text('Aim sensitivity  ${s.sensitivity.toStringAsFixed(1)}× (applies live in duel)'),
         Slider(
             value: s.sensitivity,
             min: .5,
@@ -146,8 +146,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
         option('Mute all audio', s.audioMuted, (v) => s.audioMuted = v),
         option('Sound enabled', s.sound, (v) => s.sound = v),
         option('Invert vertical', s.invert, (v) => s.invert = v),
-        option('Left-handed fire', s.mirror, (v) => s.mirror = v),
-        option('Vibrate on kill', s.haptic, (v) => s.haptic = v),
+        option('Left-handed AIM/FIRE swap (duel)', s.mirror, (v) => s.mirror = v),
+        option('Haptics (vibrate on hit/fire)', s.haptic, (v) => s.haptic = v),
+        option('Reduced flash / damage effects (safety)', s.reducedFlash,
+            (v) => s.reducedFlash = v),
         option('Low graphics (Lite mode)', s.low, (v) => s.low = v),
         option('Battery saver (8 Hz vision)', s.batterySaver,
             (v) => s.batterySaver = v),
@@ -155,6 +157,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
             (v) => s.coverEnabled = v),
         option('Clap shield • solo microphone', s.clap, (v) => s.clap = v),
         option('Use grid instead of camera', s.arena, (v) => s.arena = v),
+        const SizedBox(height: 12),
+        const Text('PLAY SAFE',
+            style: TextStyle(
+                fontSize: 12, letterSpacing: 1.1, color: Color(0xFF94A3B8))),
+        const SizedBox(height: 6),
+        const Text(
+            'Clear the floor, stand in one spot and turn — do not walk or run '
+            'while aiming. Aim only at players in the game, agree a stop word, '
+            'and take breaks if the phone gets hot. Offline LAN only: no '
+            'account, and no data leaves your phones.'),
         const SizedBox(height: 8),
         OutlinedButton.icon(
           onPressed: () => change(s.resetToDefaults),
