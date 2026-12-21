@@ -54,7 +54,11 @@ void main() {
       ..reset(type: EnemyType.carrier, angle: 0, travelDuration: 10, id: 7);
     final pos = Position(carrier);
     expect(pos.modelName, 'carrier');
-    // Outer hangar pod hits carrier model, misses smaller scout model.
-    expect(choose<Position>([pos], 14, 0)?.id, 7);
+    // At distance 10, carrier hangar pod spans x=[1.39, 1.97] (~7.9°..11.1°),
+    // while scout ends at x=1.155 (~6.6°). Aiming at 9.5° must hit carrier only.
+    expect(choose<Position>([pos], 9.5, 0)?.id, 7);
+    final scout = Enemy()
+      ..reset(type: EnemyType.drone, angle: 0, travelDuration: 10, id: 8);
+    expect(choose<Position>([Position(scout)], 9.5, 0), isNull);
   });
 }
