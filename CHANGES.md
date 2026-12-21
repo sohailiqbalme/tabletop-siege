@@ -1,3 +1,55 @@
+# Tabletop Siege v4 — Animated Lobby + App Icon (Dec 22, 2026)
+
+User ask: lobby page was not liked — make it cool, animated, good-looking
+AND lightweight; also make the app icon (logo) cool.
+
+## Lobby redesign (lib/screens/room_screen.dart, UI only)
+- All logic preserved exactly: create/join, 6-digit code, host IP, nearby
+  room discovery, roster 2-4, ready-up, aim-mode chips, register tag /
+  arena / camera AR links, test aim, host START MATCH, countdown, results,
+  rematch, leave. Same texts/labels as v3.
+- Animated arena backdrop: dark-navy gradient + tactical grid + breathing
+  neon green/red auras (one cheap CustomPainter, ~50 primitives, no blur,
+  no images/videos, no new packages).
+- Mode banner with shield logo: ROOM DUEL 2-4 (red/gold) or SQUAD DEFENSE
+  (green), live player-count chip.
+- Glowing room-code card: huge neon code, animated border/shadow, copy
+  button (clipboard + confirmation), host IP.
+- 2x2 player-slot arena: occupied slots are colour-coded cards (avatar
+  ring, name, ALPHA/BRAVO, TAG/HOST/YOU/READY badges, aim mode) that pulse
+  with a glow when READY; empty slots are dashed "WAITING FOR PLAYER..."
+  cards with a soft shimmer. Join/ready/leave animate via AnimatedSwitcher
+  (fade + scale).
+- Segmented ready-progress bar, loadout line, status pill with pulsing
+  connection dot, styled aim-mode chips and glass action buttons.
+- READY button glows until pressed; START MATCH is a big red/orange
+  gradient button that breathes/pulses only when everyone is ready, and is
+  clearly greyed + locked before that. Countdown pulses in gold.
+- Setup (create/join) and results screens restyled in the same language;
+  staggered fade/rise entrance animations; setup -> lobby -> results
+  cross-fade.
+- Performance: two AnimationControllers total (one-shot entrance + one
+  shared breathing pulse); every glow repaints only its own small widget
+  behind RepaintBoundary; controllers disposed; no heavy assets added.
+
+## App icon (launcher)
+- New bold gaming icon: neon-green shield + red crosshair + gold starship
+  on dark-navy tactical grid, no text, readable at small size.
+- Replaced ic_launcher.png at all densities (mdpi 48, hdpi 72, xhdpi 96,
+  xxhdpi 144, xxxhdpi 192).
+- Added adaptive icon (mipmap-anydpi-v26/ic_launcher.xml) with transparent
+  foreground at 108/162/216/324/432 and navy background colour; manifest
+  android:icon reference unchanged (@mipmap/ic_launcher).
+- 512x512 preview saved at assets/images/app_icon_512.png (not registered
+  in pubspec; launcher icons do not need it).
+
+## Verification
+- flutter analyze: No issues found.
+- flutter test (excluding network_test.dart, known VM UDP timeout that
+  passes in CI): 80 passed, 0 failed.
+
+---
+
 # Tabletop Siege v3 — Room Duel (Dec 22, 2026)
 
 User correction: duel is a ROOM fight, not only Marker AR. All players
