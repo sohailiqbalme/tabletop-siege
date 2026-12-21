@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide Simulation;
 import 'package:tabletop_siege/game/blaster.dart';
 import 'package:tabletop_siege/game/cover.dart';
 import 'package:tabletop_siege/game/enemy.dart';
