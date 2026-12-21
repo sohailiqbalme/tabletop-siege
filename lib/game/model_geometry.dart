@@ -1,3 +1,4 @@
+import 'model_data.dart';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -86,4 +87,39 @@ double? intersectCuboid(Ray3 ray, Cuboid box, {double yaw = 0}) {
     }
   }
   return index == null ? null : (index, distance);
+}
+
+/// A camera-free first-person ray through the reticle. Yaw is positive right.
+Ray3 centerRay(double yawDegrees, double pitchDegrees) {
+  final yaw = yawDegrees * math.pi / 180;
+  final pitch = pitchDegrees * math.pi / 180;
+  return Ray3(
+      const Vec3(0, 0, 0),
+      Vec3(math.sin(yaw) * math.cos(pitch), math.sin(pitch),
+          math.cos(yaw) * math.cos(pitch)));
+}
+
+Vec3 enemyOrigin(double yawDegrees, double pitchDegrees, double progress) {
+  final distance = 10 - 7 * progress.clamp(0, 1);
+  final yaw = yawDegrees * math.pi / 180;
+  final pitch = pitchDegrees * math.pi / 180;
+  return Vec3(distance * math.sin(yaw), distance * math.sin(pitch),
+      distance * math.cos(yaw));
+}
+
+/// Screen geometry and hit geometry share model parts and an immutable pose.
+(int, double)? firstModelHit(Ray3 ray, Iterable<(int, String, Vec3)> enemies) {
+  int? selected;
+  var nearest = double.infinity;
+  for (final (id, model, origin) in enemies) {
+    final parts = modelParts[model];
+    if (parts == null) continue;
+    final local = Ray3(ray.origin - origin, ray.direction);
+    final contact = firstSolid(local, parts);
+    if (contact != null && contact.$2 < nearest) {
+      selected = id;
+      nearest = contact.$2;
+    }
+  }
+  return selected == null ? null : (selected, nearest);
 }

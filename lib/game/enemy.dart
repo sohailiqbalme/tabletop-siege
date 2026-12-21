@@ -55,7 +55,14 @@ extension EnemyTypeStats on EnemyType {
 }
 
 /// Reusable pooled enemy entity representing an approaching Drone or Tank.
-class Enemy implements Target {
+class Enemy implements Target, DynamicEnemyType {
+  @override
+  String get modelName => switch (type) {
+        EnemyType.drone => "scout",
+        EnemyType.interceptor => "interceptor",
+        EnemyType.tank => "tank",
+        EnemyType.carrier => "carrier"
+      };
   @override
   int id = 0;
   @override

@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'model_geometry.dart';
 
 const cameraFovDegrees = 60.0;
 const radians = math.pi / 180;
@@ -43,21 +44,23 @@ abstract interface class Target {
 }
 
 T? choose<T extends Target>(List<T> enemies, double yaw, double pitch) {
-  T? best;
-  var min = 1.0;
+  final ray = centerRay(yaw, pitch);
+  final hit = firstModelHit(ray, [
+    for (final e in enemies)
+      if (e.active)
+        (
+          e.id,
+          e is DynamicEnemyType ? (e as DynamicEnemyType).modelName : 'scout',
+          enemyOrigin(e.angle, e.pitch, e.progress)
+        )
+  ]);
+  if (hit == null) return null;
   for (final e in enemies) {
-    if (!e.active) continue;
-    final error =
-        errorSquared(normalizeAngleDiff(e.angle, yaw), e.pitch - pitch);
-    if (!error.isFinite || error > min) continue;
-    if (error == min &&
-        best != null &&
-        (e.progress < best.progress ||
-            e.progress == best.progress && e.id >= best.id)) {
-      continue;
-    }
-    min = error;
-    best = e;
+    if (e.active && e.id == hit.$1) return e;
   }
-  return best;
+  return null;
+}
+
+abstract interface class DynamicEnemyType {
+  String get modelName;
 }
