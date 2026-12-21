@@ -1,0 +1,33 @@
+name: tabletop_siege
+description: Tabletop Siege - lightweight AR-Lite defense game for Android phones.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  camera: ^0.11.0
+  sensors_plus: ^6.1.1
+  flame: ^1.22.0
+  flame_audio: ^2.10.6
+  noise_meter: ^5.0.2
+  permission_handler: ^11.3.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/images/drone.png
+    - assets/images/tank.png
+    - assets/images/crosshair.png
+    - assets/images/explosion.png
+    - assets/audio/fire.wav
+    - assets/audio/hit.wav
+    - assets/audio/game_over.wav

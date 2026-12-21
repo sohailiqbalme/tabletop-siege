@@ -1,0 +1,81 @@
+name: Build Tabletop Siege APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Flutter (stable)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Flutter environment info
+        run: flutter --version && flutter doctor -v
+
+      - name: Ensure Gradle wrapper files exist
+        run: |
+          if [ ! -f android/gradlew ] || [ ! -f android/gradle/wrapper/gradle-wrapper.jar ]; then
+            echo "Generating missing Gradle wrapper files via temp scaffold..."
+            tmp_dir=$(mktemp -d)
+            flutter create --org com.tabletopsiege --platforms=android --project-name tabletop_siege "$tmp_dir/app"
+            cp "$tmp_dir/app/android/gradlew" android/gradlew
+            cp "$tmp_dir/app/android/gradlew.bat" android/gradlew.bat
+            mkdir -p android/gradle/wrapper
+            cp "$tmp_dir/app/android/gradle/wrapper/gradle-wrapper.jar" android/gradle/wrapper/gradle-wrapper.jar
+            chmod +x android/gradlew
+            rm -rf "$tmp_dir"
+          fi
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Run static analysis
+        run: flutter analyze
+
+      - name: Run unit & widget tests
+        run: flutter test --coverage
+
+      - name: Build release split APKs
+        run: flutter build apk --release --split-per-abi
+
+      - name: Report APK sizes
+        run: |
+          ls -lh build/app/outputs/flutter-apk/
+          for f in build/app/outputs/flutter-apk/*.apk; do
+            bytes=$(stat -c%s "$f")
+            mb=$(awk "BEGIN { printf \"%.2f\", $bytes / 1048576 }")
+            echo "APK: $f -> ${mb} MB"
+          done
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: tabletop-siege-apks
+          path: build/app/outputs/flutter-apk/*.apk
+          retention-days: 14
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-lcov
+          path: coverage/lcov.info
+          if-no-files-found: ignore
+          retention-days: 7
