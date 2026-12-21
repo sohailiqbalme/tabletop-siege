@@ -54,11 +54,38 @@ T? choose<T extends Target>(List<T> enemies, double yaw, double pitch) {
           enemyOrigin(e.angle, e.pitch, e.progress)
         )
   ]);
-  if (hit == null) return null;
-  for (final e in enemies) {
-    if (e.active && e.id == hit.$1) return e;
+  if (hit != null) {
+    for (final e in enemies) {
+      if (e.active && e.id == hit.$1) return e;
+    }
   }
-  return null;
+  // Generous whole-body fallback: a shot anywhere on/near the bot's body
+  // registers damage, not only on the precise model mesh. The angular
+  // radius grows as the bot approaches (progress) and for larger types,
+  // while wild misses outside the ellipse still miss.
+  T? best;
+  var bestScore = double.infinity;
+  for (final e in enemies) {
+    if (!e.active) continue;
+    final name = e is DynamicEnemyType ? (e as DynamicEnemyType).modelName : '';
+    final size = switch (name) {
+      'carrier' => 1.7,
+      'tank' => 1.4,
+      'interceptor' => 1.1,
+      _ => 1.0,
+    };
+    final p = e.progress.clamp(0.0, 1.0);
+    final yawRadius = (7.0 + 8.0 * p) * size;
+    final pitchRadius = (6.0 + 7.0 * p) * size;
+    final dy = normalizeAngleDiff(e.angle, yaw) / yawRadius;
+    final dp = (e.pitch - pitch) / pitchRadius;
+    final score = dy * dy + dp * dp;
+    if (score <= 1.0 && score < bestScore) {
+      bestScore = score;
+      best = e;
+    }
+  }
+  return best;
 }
 
 abstract interface class DynamicEnemyType {

@@ -480,11 +480,9 @@ class SiegeGame extends FlameGame {
       if (enemy.armored) {
         _armor(canvas, ex, sy + spriteSize * .40, enemy.segments);
       }
-      // Show segmented HP bar above multi-HP enemies (Tanks, Interceptors, Carriers).
-      if (enemy.maxHp > 1) {
-        _drawHealthBar(
-            canvas, ex, sy - spriteSize * 0.46, spriteSize * 0.68, enemy);
-      }
+      // Show HP bar above every bot so each hit's damage is visible.
+      _drawHealthBar(canvas, ex, sy - spriteSize * 0.46,
+          (spriteSize * 0.68).clamp(34.0, 120.0), enemy);
     }
 
     // 4. Draw pooled explosion bursts.
