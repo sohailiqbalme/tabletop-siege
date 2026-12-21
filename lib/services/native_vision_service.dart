@@ -18,6 +18,16 @@ enum VisionStatus {
   error,
 }
 
+/// Transforms normalized sensor coordinates into display coordinates for `rotationDeg`.
+(double, double) transformNormalizedPoint(double x, double y, int rotationDeg) {
+  return switch (rotationDeg % 360) {
+    90 => (1.0 - y, x),
+    180 => (1.0 - x, 1.0 - y),
+    270 => (y, 1.0 - x),
+    _ => (x, y),
+  };
+}
+
 /// Compact metadata for one AprilTag observation returned over JNI.
 @immutable
 class DetectedMarker {
@@ -304,12 +314,23 @@ class NativeVisionService {
     final int now = frame.timestampMs > 0
         ? frame.timestampMs
         : DateTime.now().millisecondsSinceEpoch;
+    // Reject strictly stale out-of-order frames.
+    if (_lastEventMs > 0 && now < _lastEventMs) return;
     _lastEventMs = now;
     _nativeAvailable = frame.nativeAvailable;
 
+    // Deduplicate identical marker IDs within one frame, keeping highest margin.
+    final deduped = <int, DetectedMarker>{};
+    for (final det in frame.markers) {
+      final prev = deduped[det.id];
+      if (prev == null || det.margin > prev.margin) {
+        deduped[det.id] = det;
+      }
+    }
+
     int unknownInFrame = 0;
     double bestRegisteredConf = 0.0;
-    for (final det in frame.markers) {
+    for (final det in deduped.values) {
       final accepted = markerTracker.observe(
         id: det.id,
         confidence: det.confidence,
@@ -337,6 +358,15 @@ class NativeVisionService {
       trackingManager.onReferenceMissing(0.10);
     }
     frameNotifier.value = frame;
+  }
+
+  /// Dynamically adjusts native analysis FPS (e.g. for battery saver / thermal throttle).
+  Future<void> setTargetFps(int fps) async {
+    try {
+      await _methodChannel.invokeMethod<void>('setTargetFps', fps.clamp(4, 24));
+    } on Object {
+      // Ignore on unsupported hosts.
+    }
   }
 
   void _armStaleMonitor() {

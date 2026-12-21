@@ -1,9 +1,14 @@
 import 'model_geometry.dart';
 
+/// Explicit distinction between visual tracking loss (Level 1) and registered
+/// obstacle occlusion (Level 2) — never conflates tracking loss with cover.
+enum VisibilityOutcome {
+  clear,
+  occludedByCover,
+  visibilityLost,
+}
+
 /// Stationary registered cover obstacle (Level 2 shared-arena occlusion).
-///
-/// Represents a real physical barrier (desk edge, chair, cardboard shield)
-/// registered in angular/world coordinates so shots and visuals agree.
 class CoverObstacle {
   const CoverObstacle({
     required this.id,
@@ -34,9 +39,57 @@ class CoverObstacle {
         Vec3(width, height, depth),
         true,
       );
+
+  CoverObstacle copyWith({
+    String? label,
+    double? yawDegrees,
+    double? pitchDegrees,
+    double? progress,
+    double? width,
+    double? height,
+    double? depth,
+  }) =>
+      CoverObstacle(
+        id: id,
+        label: label ?? this.label,
+        yawDegrees: yawDegrees ?? this.yawDegrees,
+        pitchDegrees: pitchDegrees ?? this.pitchDegrees,
+        progress: progress ?? this.progress,
+        width: width ?? this.width,
+        height: height ?? this.height,
+        depth: depth ?? this.depth,
+      );
+
+  Map<String, Object?> toMap() => <String, Object?>{
+        'id': id,
+        'label': label,
+        'yawDegrees': yawDegrees,
+        'pitchDegrees': pitchDegrees,
+        'progress': progress,
+        'width': width,
+        'height': height,
+        'depth': depth,
+      };
+
+  factory CoverObstacle.fromMap(Map<Object?, Object?> map) {
+    double d(String k, double def) =>
+        map[k] is num ? (map[k] as num).toDouble() : def;
+    int i(String k, int def) =>
+        map[k] is num ? (map[k] as num).toInt() : def;
+    return CoverObstacle(
+      id: i('id', 1),
+      label: map['label'] is String ? map['label'] as String : 'Barrier',
+      yawDegrees: d('yawDegrees', 0.0),
+      pitchDegrees: d('pitchDegrees', 0.0),
+      progress: d('progress', 0.7).clamp(0.1, 0.95),
+      width: d('width', 1.0).clamp(0.2, 4.0),
+      height: d('height', 1.0).clamp(0.2, 3.0),
+      depth: d('depth', 0.35).clamp(0.1, 2.0),
+    );
+  }
 }
 
-/// Default tabletop cover preset players can toggle in Solo & Squad rooms.
+/// Manages stationary registered physical cover obstacles for occlusion checks.
 class CoverManager {
   const CoverManager({this.obstacles = defaultBarriers});
 
@@ -64,6 +117,33 @@ class CoverManager {
       depth: 0.35,
     ),
   ];
+
+  CoverManager withObstacle(CoverObstacle next) => CoverManager(
+        obstacles: <CoverObstacle>[
+          for (final o in obstacles)
+            if (o.id != next.id) o,
+          next,
+        ],
+      );
+
+  CoverManager withoutObstacle(int id) => CoverManager(
+        obstacles: <CoverObstacle>[
+          for (final o in obstacles)
+            if (o.id != id) o,
+        ],
+      );
+
+  /// Evaluates Level 1 visual visibility separately from Level 2 cover occlusion.
+  VisibilityOutcome evaluateVisibility({
+    required bool markerVisible,
+    required Ray3 ray,
+    required double targetDistance,
+  }) {
+    if (!markerVisible) return VisibilityOutcome.visibilityLost;
+    return isBlocked(ray, targetDistance)
+        ? VisibilityOutcome.occludedByCover
+        : VisibilityOutcome.clear;
+  }
 
   /// Returns `true` if a registered obstacle occludes [ray] before [targetDistance].
   bool isBlocked(Ray3 ray, double targetDistance) {

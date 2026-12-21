@@ -8,8 +8,11 @@ import '../network/meter.dart';
 import '../network/protocol.dart';
 import '../services/aim_service.dart';
 import '../services/settings.dart';
+import 'arena_calibration_screen.dart';
 import 'diagnostics_screen.dart';
 import 'game_screen.dart';
+import 'marker_ar_screen.dart';
+import 'registration_screen.dart';
 
 class RoomScreen extends StatefulWidget {
   const RoomScreen({super.key, required this.create, this.duel = false});
@@ -436,6 +439,44 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
         Text(startHint,
             textAlign: TextAlign.center,
             style: const TextStyle(color: Color(0xFF93C5FD))),
+        const SizedBox(height: 8),
+        Wrap(
+          alignment: WrapAlignment.center,
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            OutlinedButton.icon(
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute<void>(
+                  builder: (_) => RegistrationScreen(playerId: c.id),
+                ),
+              ),
+              icon: const Icon(Icons.qr_code_2, size: 16),
+              label: const Text('Register tag'),
+            ),
+            OutlinedButton.icon(
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute<void>(
+                  builder: (_) => const ArenaCalibrationScreen(),
+                ),
+              ),
+              icon: const Icon(Icons.grid_on, size: 16),
+              label: const Text('Arena & cover'),
+            ),
+            OutlinedButton.icon(
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute<void>(
+                  builder: (_) => const MarkerArScreen(),
+                ),
+              ),
+              icon: const Icon(Icons.qr_code_scanner, size: 16),
+              label: const Text('Camera AR'),
+            ),
+          ],
+        ),
         const SizedBox(height: 8),
         Row(
           children: [

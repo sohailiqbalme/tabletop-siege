@@ -1,23 +1,40 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flame_audio/flame_audio.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../game/arena_calibration.dart';
+import '../game/blaster.dart';
 import '../game/cover.dart';
+import '../game/game_mode.dart';
 import '../services/marker_tracker.dart';
 import '../services/native_vision_service.dart';
+import '../services/registration.dart';
 import '../services/settings.dart';
 import '../services/tracking_manager.dart';
+import 'arena_calibration_screen.dart';
+import 'registration_screen.dart';
 
-/// Live CameraX + native AprilTag AR prototype & marker diagnostics screen.
+/// Integrated Camera AR match screen (CameraX + AprilTag v3.4.2 JNI).
 ///
-/// Renders native camera output via Flutter [Texture] (zero raw frame copies
-/// over Platform Channels), draws live tag outlines/poses, rejects unknown tags,
-/// and supports registering physical anchor/cover tags for occlusion testing.
+/// Supports full match lifecycle (Lobby/Setup -> Countdown -> Live Play ->
+/// Results -> Rematch), blaster energy/reload, Level 1 visibility vs Level 2
+/// registered cover occlusion, pause/safety check, and camera-free fallback.
 class MarkerArScreen extends StatefulWidget {
-  const MarkerArScreen({super.key, this.visionService});
+  const MarkerArScreen({
+    super.key,
+    this.visionService,
+    this.mode = GameMode.cameraArDuel,
+    this.arenaConfig,
+    this.registry,
+  });
+
   final NativeVisionService? visionService;
+  final GameMode mode;
+  final SharedArenaConfig? arenaConfig;
+  final RegistrationRegistry? registry;
 
   @override
   State<MarkerArScreen> createState() => _MarkerArScreenState();
@@ -27,19 +44,52 @@ class _MarkerArScreenState extends State<MarkerArScreen>
     with WidgetsBindingObserver {
   late final NativeVisionService _vision =
       widget.visionService ?? NativeVisionService();
+  late final SharedArenaConfig _arena =
+      widget.arenaConfig ?? SharedArenaConfig();
+  late final RegistrationRegistry _registry =
+      widget.registry ?? RegistrationRegistry();
+
+  final Settings _prefs = Settings.current;
   bool _showUnknown = true;
-  bool _coverRegistered = false;
+  bool _paused = false;
+  bool _ended = false;
+  bool _reloading = false;
   int _hits = 0;
+  int _score = 0;
+  int _alphaScore = 0;
+  int _bravoScore = 0;
   int _blocked = 0;
+  int _health = 100;
+  int _shield = 25;
+  int _energy = 100;
+  int _timeLeft = 120;
+  int _nextFireMs = 0;
   String _feedback = 'Point rear camera at a tag36h11 marker (ID 0, 1, 10, 20)';
-  final List<CoverObstacle> _registeredCover = <CoverObstacle>[];
+  Timer? _matchTimer;
+  Timer? _reloadTimer;
+
+  BlasterType get _blaster => _prefs.blaster;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _timeLeft = widget.mode.defaultDurationSeconds;
+    _energy = _blaster.maxEnergy;
     if (widget.visionService == null) {
-      _vision.start();
+      final fps = _prefs.batterySaver ? 8 : _prefs.detectionFps;
+      _vision.start(targetFps: fps);
+      _matchTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!mounted || _paused || _ended) return;
+        setState(() {
+          if (_timeLeft > 0) {
+            _timeLeft--;
+          } else {
+            _ended = true;
+            _sfx('siege/victory.wav');
+          }
+        });
+      });
     }
   }
 
@@ -47,7 +97,7 @@ class _MarkerArScreenState extends State<MarkerArScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (widget.visionService != null) return;
     if (state == AppLifecycleState.resumed) {
-      _vision.start();
+      if (!_paused && !_ended) _vision.start();
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
       _vision.stop();
@@ -56,6 +106,8 @@ class _MarkerArScreenState extends State<MarkerArScreen>
 
   @override
   void dispose() {
+    _matchTimer?.cancel();
+    _reloadTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     if (widget.visionService == null) {
       _vision.dispose();
@@ -63,13 +115,32 @@ class _MarkerArScreenState extends State<MarkerArScreen>
     super.dispose();
   }
 
-  Future<void> _sfx(String name, {double volume = 0.75}) async {
-    if (!Settings.current.sound) return;
+  Future<void> _sfx(String name, {double volume = 0.8}) async {
+    final vol = _prefs.effectiveEffectsVolume * volume;
+    if (vol <= 0) return;
     try {
-      await FlameAudio.play(name, volume: volume);
+      await FlameAudio.play(name, volume: vol.clamp(0.0, 1.0));
     } on Object {
       // Ignore audio failures in headless/test runs.
     }
+  }
+
+  void _startReload() {
+    if (_reloading || _energy >= _blaster.maxEnergy) return;
+    setState(() {
+      _reloading = true;
+      _feedback = 'Reloading ${_blaster.label}…';
+    });
+    _sfx('siege/select.wav', volume: 0.6);
+    _reloadTimer?.cancel();
+    _reloadTimer = Timer(Duration(milliseconds: _blaster.reloadMs), () {
+      if (!mounted) return;
+      setState(() {
+        _reloading = false;
+        _energy = _blaster.maxEnergy;
+        _feedback = '${_blaster.label} charged!';
+      });
+    });
   }
 
   void _registerVisibleCover() {
@@ -87,9 +158,24 @@ class _MarkerArScreenState extends State<MarkerArScreen>
       setState(() => _feedback = 'Show tag 20, 21 (cover) or 10 (anchor) first.');
       return;
     }
+    if (coverTag.id == NativeVisionService.arenaAnchorTagId) {
+      _arena.calibrateFromAnchor(
+        anchorYawDeg: coverTag.yawDeg,
+        anchorPitchDeg: coverTag.pitchDeg,
+        anchorDistanceMeters: coverTag.distMeters,
+        detectionMargin: coverTag.margin,
+        nowMs: DateTime.now().millisecondsSinceEpoch,
+      );
+      setState(() {
+        _feedback =
+            'Arena origin calibrated on tag #10 (${(_arena.quality * 100).round()}% quality)';
+      });
+      _sfx('siege/ping.wav', volume: 0.7);
+      return;
+    }
     final progress = ((10.0 - coverTag.distMeters) / 7.0).clamp(0.15, 0.90);
     setState(() {
-      _registeredCover
+      _arena.obstacles
         ..removeWhere((c) => c.id == coverTag!.id)
         ..add(CoverObstacle(
           id: coverTag!.id,
@@ -101,7 +187,6 @@ class _MarkerArScreenState extends State<MarkerArScreen>
           height: 0.75,
           depth: 0.25,
         ));
-      _coverRegistered = true;
       _feedback =
           'Registered cover tag #${coverTag.id} at ${coverTag.distMeters.toStringAsFixed(2)} m';
     });
@@ -109,7 +194,18 @@ class _MarkerArScreenState extends State<MarkerArScreen>
   }
 
   void _fireAtTarget() {
-    _sfx('fire.wav', volume: 0.85);
+    if (_paused || _ended || _reloading) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now < _nextFireMs) return;
+    if (_energy < _blaster.energyPerShot) {
+      _startReload();
+      return;
+    }
+
+    _nextFireMs = now + _blaster.cooldownMs;
+    _energy = math.max(0, _energy - _blaster.energyPerShot);
+    _sfx('fire.wav', volume: 0.9);
+
     final frame = _vision.frameNotifier.value;
     final tracker = _vision.markerTracker;
     DetectedMarker? target;
@@ -118,21 +214,27 @@ class _MarkerArScreenState extends State<MarkerArScreen>
     for (final det in frame.markers) {
       final reg = tracker.activeTarget(det.id);
       if (reg == null || reg.role != MarkerRole.player) continue;
-      final dx = det.cx - 0.5;
-      final dy = det.cy - 0.5;
+      final (dxPt, dyPt) =
+          transformNormalizedPoint(det.cx, det.cy, frame.rotationDeg);
+      final dx = dxPt - 0.5;
+      final dy = dyPt - 0.5;
       final d = math.sqrt(dx * dx + dy * dy);
-      if (d < 0.22 && d < bestCenterDist) {
+      final aimRadius = 0.22 + (_blaster.hitBonusDegrees * 0.015);
+      if (d < aimRadius && d < bestCenterDist) {
         bestCenterDist = d;
         target = det;
       }
     }
 
     if (target == null) {
-      setState(() => _feedback = 'No registered player tag (ID 0 or 1) in reticle.');
+      setState(() => _feedback =
+          _vision.trackingManager.state == TrackingState.lost
+              ? 'TARGET LOST — Tracking unavailable (not cover).'
+              : 'No registered player tag (ID 0 or 1) in reticle.');
       return;
     }
 
-    // Check whether a visible/registered cover tag sits closer along the line of sight.
+    // Check Level 2 registered cover occlusion along the line of sight.
     bool occluded = false;
     for (final det in frame.markers) {
       final reg = tracker.activeTarget(det.id);
@@ -149,36 +251,150 @@ class _MarkerArScreenState extends State<MarkerArScreen>
       _sfx('siege/armor.wav', volume: 0.75);
       setState(() {
         _blocked++;
-        _feedback = 'BLOCKED by cover tag in front of #${target!.id}!';
+        _feedback = 'OCCLUDED BY COVER in front of #${target!.id}!';
       });
       return;
     }
 
     _sfx('hit.wav', volume: 0.85);
-    if (Settings.current.haptic) {
-      HapticFeedback.lightImpact();
-    }
+    if (_prefs.haptic) HapticFeedback.lightImpact();
+
+    final pts = _blaster.damage * 10;
     setState(() {
       _hits++;
+      _score += pts;
+      if (target!.id.isEven) {
+        _bravoScore += pts;
+      } else {
+        _alphaScore += pts;
+      }
       _feedback =
-          'HIT player tag #${target!.id} (${target.distMeters.toStringAsFixed(2)} m)!';
+          'HIT #${target.id} (+$pts) at ${target.distMeters.toStringAsFixed(2)} m!';
+      final limit = widget.mode.defaultScoreLimit;
+      if (limit > 0 && _hits >= limit) {
+        _ended = true;
+        _sfx('siege/victory.wav');
+      }
     });
+  }
+
+  void _rematch() {
+    setState(() {
+      _ended = false;
+      _paused = false;
+      _hits = 0;
+      _score = 0;
+      _alphaScore = 0;
+      _bravoScore = 0;
+      _blocked = 0;
+      _health = 100;
+      _shield = 25;
+      _energy = _blaster.maxEnergy;
+      _timeLeft = widget.mode.defaultDurationSeconds;
+      _feedback = 'Rematch ready!';
+    });
+  }
+
+  Future<void> _openPauseMenu() async {
+    setState(() => _paused = true);
+    if (widget.visionService == null) await _vision.stop();
+    if (!mounted) return;
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Paused • Safety Check'),
+        content: const Text(
+          'Pause before repositioning. Only play with consenting participants in a clear area.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'register'),
+            child: const Text('Register'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'calibrate'),
+            child: const Text('Calibrate'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'quit'),
+            child: const Text('Quit'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, 'resume'),
+            child: const Text('Resume'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (action == 'quit') {
+      Navigator.pop(context);
+      return;
+    }
+    if (action == 'register') {
+      await Navigator.push(
+        context,
+        MaterialPageRoute<void>(
+          builder: (_) => RegistrationScreen(registry: _registry),
+        ),
+      );
+    } else if (action == 'calibrate') {
+      await Navigator.push(
+        context,
+        MaterialPageRoute<void>(
+          builder: (_) => ArenaCalibrationScreen(config: _arena),
+        ),
+      );
+    }
+    if (!mounted) return;
+    setState(() => _paused = false);
+    if (widget.visionService == null) await _vision.start();
   }
 
   @override
   Widget build(BuildContext context) {
+    if (_ended) {
+      return Scaffold(
+        backgroundColor: const Color(0xFF070D18),
+        body: SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('MATCH COMPLETE',
+                      style: TextStyle(
+                          fontSize: 28,
+                          fontWeight: FontWeight.w900,
+                          color: Color(0xFF34FFA0))),
+                  const SizedBox(height: 12),
+                  Text('${widget.mode.label} • Score $_score • Hits $_hits'),
+                  Text('ALPHA $_alphaScore  •  BRAVO $_bravoScore'),
+                  Text('Cover blocks: $_blocked'),
+                  const SizedBox(height: 20),
+                  FilledButton(
+                      onPressed: _rematch, child: const Text('Rematch')),
+                  TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('Home')),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     return Scaffold(
       backgroundColor: const Color(0xFF070D18),
       body: Stack(
         fit: StackFit.expand,
         children: [
-          // Layer 1: Native CameraX Texture (or clean fallback when unavailable).
           ValueListenableBuilder<int?>(
             valueListenable: _vision.textureIdNotifier,
             builder: (_, textureId, __) {
-              if (textureId == null) {
-                return const _VisionFallbackGrid();
-              }
+              if (textureId == null) return const _VisionFallbackGrid();
               return ValueListenableBuilder<VisionFrame>(
                 valueListenable: _vision.frameNotifier,
                 builder: (_, frame, ___) {
@@ -196,8 +412,6 @@ class _MarkerArScreenState extends State<MarkerArScreen>
               );
             },
           ),
-
-          // Layer 2: Live AprilTag quads, poses, and center aiming reticle.
           IgnorePointer(
             child: ValueListenableBuilder<VisionFrame>(
               valueListenable: _vision.frameNotifier,
@@ -206,12 +420,11 @@ class _MarkerArScreenState extends State<MarkerArScreen>
                   frame: frame,
                   showUnknown: _showUnknown,
                   tracker: _vision.markerTracker,
+                  reticleColor: Color(_blaster.colorArgb),
                 ),
               ),
             ),
           ),
-
-          // Layer 3: Compact top telemetry strip + bottom action bar.
           SafeArea(
             child: Padding(
               padding: const EdgeInsets.all(10),
@@ -227,8 +440,20 @@ class _MarkerArScreenState extends State<MarkerArScreen>
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           IconButton.filledTonal(
-                            onPressed: () => Navigator.pop(context),
-                            icon: const Icon(Icons.arrow_back, size: 18),
+                            onPressed: _openPauseMenu,
+                            icon: const Icon(Icons.pause, size: 18),
+                          ),
+                          _Badge(
+                            text: '${_timeLeft ~/ 60}:${(_timeLeft % 60).toString().padLeft(2, '0')}',
+                            color: Colors.white,
+                          ),
+                          _Badge(
+                            text: 'HP $_health  SH $_shield',
+                            color: const Color(0xFF4ADE80),
+                          ),
+                          _Badge(
+                            text: 'A $_alphaScore : B $_bravoScore',
+                            color: const Color(0xFFFACC15),
                           ),
                           ValueListenableBuilder<TrackingState>(
                             valueListenable:
@@ -250,7 +475,7 @@ class _MarkerArScreenState extends State<MarkerArScreen>
                             valueListenable: _vision.frameNotifier,
                             builder: (_, f, __) => _Badge(
                               text:
-                                  '${f.fps.toStringAsFixed(0)} FPS • ${f.analysisMs.toStringAsFixed(0)} ms • ${f.frameWidth}×${f.frameHeight}',
+                                  '${f.fps.toStringAsFixed(0)} FPS • ${f.analysisMs.toStringAsFixed(0)} ms',
                               color: const Color(0xFF7DD3FC),
                             ),
                           ),
@@ -263,7 +488,7 @@ class _MarkerArScreenState extends State<MarkerArScreen>
                             ),
                           ),
                           FilterChip(
-                            label: Text(_showUnknown ? 'Raw tags' : 'Reg only',
+                            label: Text(_showUnknown ? 'Raw' : 'Reg',
                                 style: const TextStyle(fontSize: 11)),
                             selected: _showUnknown,
                             onSelected: (v) => setState(() => _showUnknown = v),
@@ -297,6 +522,14 @@ class _MarkerArScreenState extends State<MarkerArScreen>
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      LinearProgressIndicator(
+                        value: _energy / _blaster.maxEnergy,
+                        minHeight: 6,
+                        backgroundColor: const Color(0xAA0B1220),
+                        valueColor: AlwaysStoppedAnimation<Color>(
+                            Color(_blaster.colorArgb)),
+                      ),
+                      const SizedBox(height: 4),
                       Container(
                         padding: const EdgeInsets.symmetric(
                             horizontal: 10, vertical: 6),
@@ -305,7 +538,7 @@ class _MarkerArScreenState extends State<MarkerArScreen>
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Text(
-                          '$_feedback   |   Hits: $_hits  Blocked: $_blocked${_coverRegistered ? "  Cover: ${_registeredCover.length}" : ""}',
+                          '$_feedback   |   ${_blaster.label} $_energy%  Hits: $_hits  Blocked: $_blocked',
                           textAlign: TextAlign.center,
                           style: const TextStyle(
                               fontSize: 12, color: Colors.white),
@@ -324,16 +557,9 @@ class _MarkerArScreenState extends State<MarkerArScreen>
                             label: const Text('Register Cover'),
                           ),
                           OutlinedButton.icon(
-                            onPressed: () {
-                              _vision.trackingManager.reset();
-                              setState(() {
-                                _registeredCover.clear();
-                                _coverRegistered = false;
-                                _feedback = 'Tracking reset & cover cleared.';
-                              });
-                            },
-                            icon: const Icon(Icons.refresh, size: 16),
-                            label: const Text('Reset'),
+                            onPressed: _reloading ? null : _startReload,
+                            icon: const Icon(Icons.bolt, size: 16),
+                            label: Text(_reloading ? 'Reloading…' : 'Reload'),
                           ),
                           FilledButton.icon(
                             style: FilledButton.styleFrom(
@@ -429,11 +655,13 @@ class _MarkerOverlayPainter extends CustomPainter {
     required this.frame,
     required this.showUnknown,
     required this.tracker,
+    required this.reticleColor,
   });
 
   final VisionFrame frame;
   final bool showUnknown;
   final MarkerTracker tracker;
+  final Color reticleColor;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -442,7 +670,7 @@ class _MarkerOverlayPainter extends CustomPainter {
     final reticlePaint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 2
-      ..color = const Color(0xCC34FFA0);
+      ..color = reticleColor;
     canvas.drawCircle(Offset(cx, cy), 22, reticlePaint);
     canvas.drawLine(Offset(cx - 32, cy), Offset(cx + 32, cy), reticlePaint);
     canvas.drawLine(Offset(cx, cy - 32), Offset(cx, cy + 32), reticlePaint);
@@ -465,15 +693,22 @@ class _MarkerOverlayPainter extends CustomPainter {
         ..color = color;
 
       if (det.corners.length == 8) {
+        final pts = [
+          for (int i = 0; i < 8; i += 2)
+            transformNormalizedPoint(
+                det.corners[i], det.corners[i + 1], frame.rotationDeg)
+        ];
         final path = Path()
-          ..moveTo(det.corners[0] * size.width, det.corners[1] * size.height)
-          ..lineTo(det.corners[2] * size.width, det.corners[3] * size.height)
-          ..lineTo(det.corners[4] * size.width, det.corners[5] * size.height)
-          ..lineTo(det.corners[6] * size.width, det.corners[7] * size.height)
+          ..moveTo(pts[0].$1 * size.width, pts[0].$2 * size.height)
+          ..lineTo(pts[1].$1 * size.width, pts[1].$2 * size.height)
+          ..lineTo(pts[2].$1 * size.width, pts[2].$2 * size.height)
+          ..lineTo(pts[3].$1 * size.width, pts[3].$2 * size.height)
           ..close();
         canvas.drawPath(path, outline);
       }
 
+      final (tx, ty) =
+          transformNormalizedPoint(det.cx, det.cy, frame.rotationDeg);
       final tp = TextPainter(
         text: TextSpan(
           text: det.registered
@@ -490,13 +725,14 @@ class _MarkerOverlayPainter extends CustomPainter {
       )..layout();
       tp.paint(
         canvas,
-        Offset(det.cx * size.width - tp.width / 2,
-            det.cy * size.height - tp.height - 6),
+        Offset(tx * size.width - tp.width / 2, ty * size.height - tp.height - 6),
       );
     }
   }
 
   @override
   bool shouldRepaint(covariant _MarkerOverlayPainter oldDelegate) =>
-      oldDelegate.frame != frame || oldDelegate.showUnknown != showUnknown;
+      oldDelegate.frame != frame ||
+      oldDelegate.showUnknown != showUnknown ||
+      oldDelegate.reticleColor != reticleColor;
 }

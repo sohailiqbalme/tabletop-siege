@@ -343,11 +343,12 @@ class SiegeGame extends FlameGame {
   }
 
   Future<void> _playSfx(String fileName, {double volume = 0.7}) async {
-    if (!Settings.current.sound || _closed || volume <= 0) return;
+    final double scaled = Settings.current.effectiveEffectsVolume * volume;
+    if (_closed || scaled <= 0) return;
     final pool = _pools[fileName];
     if (pool == null) return;
     try {
-      await pool.start(volume: volume);
+      await pool.start(volume: scaled.clamp(0.0, 1.0));
     } on Object {
       return;
     }

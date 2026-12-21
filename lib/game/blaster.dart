@@ -28,6 +28,24 @@ enum BlasterType {
         BlasterType.scatterArc => 360,
       };
 
+  int get maxEnergy => switch (this) {
+        BlasterType.m416Pulse => 100,
+        BlasterType.viperBurst => 100,
+        BlasterType.scatterArc => 100,
+      };
+
+  int get energyPerShot => switch (this) {
+        BlasterType.m416Pulse => 5, // 20 shots per cell
+        BlasterType.viperBurst => 20, // 5 heavy rail shots per cell
+        BlasterType.scatterArc => 10, // 10 wide shots per cell
+      };
+
+  int get reloadMs => switch (this) {
+        BlasterType.m416Pulse => 1200,
+        BlasterType.viperBurst => 1600,
+        BlasterType.scatterArc => 1350,
+      };
+
   /// Extra aim tolerance (degrees) to help touch / budget-phone players.
   double get hitBonusDegrees => switch (this) {
         BlasterType.m416Pulse => 0.0,

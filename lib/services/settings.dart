@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import '../game/blaster.dart';
+import '../game/game_mode.dart';
 import 'aim_service.dart';
 
 class Settings {
@@ -7,15 +8,48 @@ class Settings {
   static final current = Settings();
   AimMode mode = AimMode.auto;
   BlasterType blaster = BlasterType.m416Pulse;
+  GameMode gameMode = GameMode.soloWave;
   bool sound = true,
+      audioMuted = false,
       low = true,
+      batterySaver = false,
       mirror = false,
       invert = false,
       clap = false,
       haptic = false,
       arena = false,
       coverEnabled = false;
-  double sensitivity = 1;
+  double sensitivity = 1.0;
+  double masterVolume = 1.0;
+  double effectsVolume = 0.85;
+  double musicVolume = 0.45;
+  int detectionFps = 12;
+  int cameraResHeight = 480;
+
+  double get effectiveEffectsVolume =>
+      (sound && !audioMuted) ? (masterVolume * effectsVolume).clamp(0.0, 1.0) : 0.0;
+
+  void resetToDefaults() {
+    mode = AimMode.auto;
+    blaster = BlasterType.m416Pulse;
+    gameMode = GameMode.soloWave;
+    sound = true;
+    audioMuted = false;
+    low = true;
+    batterySaver = false;
+    mirror = false;
+    invert = false;
+    clap = false;
+    haptic = false;
+    arena = false;
+    coverEnabled = false;
+    sensitivity = 1.0;
+    masterVolume = 1.0;
+    effectsVolume = 0.85;
+    musicVolume = 0.45;
+    detectionFps = 12;
+    cameraResHeight = 480;
+  }
 
   Future<void> load() async {
     try {
@@ -39,17 +73,42 @@ class Settings {
           }
         }
       }
+      final gmName = m['gameMode'];
+      if (gmName is String) {
+        for (final value in GameMode.values) {
+          if (value.name == gmName) {
+            gameMode = value;
+            break;
+          }
+        }
+      }
       if (m['arena'] is bool) arena = m['arena'] as bool;
       if (m['sound'] is bool) sound = m['sound'] as bool;
+      if (m['audioMuted'] is bool) audioMuted = m['audioMuted'] as bool;
       if (m['low'] is bool) low = m['low'] as bool;
+      if (m['batterySaver'] is bool) batterySaver = m['batterySaver'] as bool;
       if (m['mirror'] is bool) mirror = m['mirror'] as bool;
       if (m['invert'] is bool) invert = m['invert'] as bool;
       if (m['clap'] is bool) clap = m['clap'] as bool;
       if (m['haptic'] is bool) haptic = m['haptic'] as bool;
       if (m['coverEnabled'] is bool) coverEnabled = m['coverEnabled'] as bool;
-      final sens = m['sensitivity'];
-      if (sens is num && sens.isFinite) {
-        sensitivity = sens.toDouble().clamp(.5, 2.0);
+      if (m['sensitivity'] is num && (m['sensitivity'] as num).isFinite) {
+        sensitivity = (m['sensitivity'] as num).toDouble().clamp(.5, 2.0);
+      }
+      if (m['masterVolume'] is num && (m['masterVolume'] as num).isFinite) {
+        masterVolume = (m['masterVolume'] as num).toDouble().clamp(0.0, 1.0);
+      }
+      if (m['effectsVolume'] is num && (m['effectsVolume'] as num).isFinite) {
+        effectsVolume = (m['effectsVolume'] as num).toDouble().clamp(0.0, 1.0);
+      }
+      if (m['musicVolume'] is num && (m['musicVolume'] as num).isFinite) {
+        musicVolume = (m['musicVolume'] as num).toDouble().clamp(0.0, 1.0);
+      }
+      if (m['detectionFps'] is num) {
+        detectionFps = (m['detectionFps'] as num).toInt().clamp(4, 24);
+      }
+      if (m['cameraResHeight'] is num) {
+        cameraResHeight = (m['cameraResHeight'] as num).toInt().clamp(360, 720);
       }
     } on Object {
       return;
@@ -61,15 +120,23 @@ class Settings {
       await channel.invokeMethod<void>('save', {
         'mode': mode.name,
         'blaster': blaster.name,
+        'gameMode': gameMode.name,
         'arena': arena,
         'sound': sound,
+        'audioMuted': audioMuted,
         'low': low,
+        'batterySaver': batterySaver,
         'mirror': mirror,
         'invert': invert,
         'clap': clap,
         'haptic': haptic,
         'coverEnabled': coverEnabled,
-        'sensitivity': sensitivity
+        'sensitivity': sensitivity,
+        'masterVolume': masterVolume,
+        'effectsVolume': effectsVolume,
+        'musicVolume': musicVolume,
+        'detectionFps': detectionFps,
+        'cameraResHeight': cameraResHeight,
       });
     } on Object {
       return;

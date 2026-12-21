@@ -1,9 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 import '../game/blaster.dart';
+import '../game/game_mode.dart';
 import '../services/aim_service.dart';
 import '../services/settings.dart';
+import 'arena_calibration_screen.dart';
 import 'diagnostics_screen.dart';
 import 'game_screen.dart';
+import 'registration_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -55,29 +58,54 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 selected: blaster == s.blaster,
                 onSelected: (_) => change(() => s.blaster = blaster))
         ]),
-        const SizedBox(height: 10),
-        TweenAnimationBuilder<double>(
-            duration: const Duration(seconds: 2),
-            tween: Tween(begin: 1, end: 0),
-            builder: (_, v, child) =>
-                Align(alignment: Alignment(v, 0), child: child),
-            child: Image.asset('assets/images/drone.png', height: 72)),
-        FilledButton.icon(
-            onPressed: () => Navigator.push(
-                context,
-                MaterialPageRoute<void>(
-                    builder: (_) => const GameScreen(practice: true))),
-            icon: const Icon(Icons.timer),
-            label: const Text('20-second training')),
+        const SizedBox(height: 12),
+        const Text('PREFERRED MODE',
+            style: TextStyle(
+                fontSize: 12, letterSpacing: 1.1, color: Color(0xFF94A3B8))),
         const SizedBox(height: 6),
-        OutlinedButton.icon(
-            onPressed: () => Navigator.push(
-                context,
-                MaterialPageRoute<void>(
-                    builder: (_) => const DiagnosticsScreen())),
-            icon: const Icon(Icons.memory),
-            label: const Text('Device diagnostics & profile')),
-        const SizedBox(height: 8),
+        Wrap(spacing: 8, children: [
+          for (final gm in GameMode.values)
+            ChoiceChip(
+                label: Text(gm.label),
+                selected: gm == s.gameMode,
+                onSelected: (_) => change(() => s.gameMode = gm))
+        ]),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            FilledButton.icon(
+                onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute<void>(
+                        builder: (_) => const GameScreen(practice: true))),
+                icon: const Icon(Icons.timer),
+                label: const Text('20s training')),
+            OutlinedButton.icon(
+                onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute<void>(
+                        builder: (_) => const DiagnosticsScreen())),
+                icon: const Icon(Icons.memory),
+                label: const Text('Diagnostics')),
+            OutlinedButton.icon(
+                onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute<void>(
+                        builder: (_) => const RegistrationScreen())),
+                icon: const Icon(Icons.qr_code_2),
+                label: const Text('Register tag')),
+            OutlinedButton.icon(
+                onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute<void>(
+                        builder: (_) => const ArenaCalibrationScreen())),
+                icon: const Icon(Icons.grid_on),
+                label: const Text('Arena & cover')),
+          ],
+        ),
+        const SizedBox(height: 12),
         Text('Sensitivity  ${s.sensitivity.toStringAsFixed(1)}×'),
         Slider(
             value: s.sensitivity,
@@ -86,14 +114,52 @@ class _SettingsScreenState extends State<SettingsScreen> {
             divisions: 15,
             onChanged: (v) => setState(() => s.sensitivity = v),
             onChangeEnd: (_) => s.save()),
+        Text('Master volume  ${(s.masterVolume * 100).round()}%'),
+        Slider(
+            value: s.masterVolume,
+            min: 0,
+            max: 1,
+            onChanged: (v) => setState(() => s.masterVolume = v),
+            onChangeEnd: (_) => s.save()),
+        Text('Effects volume  ${(s.effectsVolume * 100).round()}%'),
+        Slider(
+            value: s.effectsVolume,
+            min: 0,
+            max: 1,
+            onChanged: (v) => setState(() => s.effectsVolume = v),
+            onChangeEnd: (_) => s.save()),
+        Text('Music volume  ${(s.musicVolume * 100).round()}%'),
+        Slider(
+            value: s.musicVolume,
+            min: 0,
+            max: 1,
+            onChanged: (v) => setState(() => s.musicVolume = v),
+            onChangeEnd: (_) => s.save()),
+        Text('AprilTag detection FPS  ${s.detectionFps} Hz'),
+        Slider(
+            value: s.detectionFps.toDouble(),
+            min: 4,
+            max: 24,
+            divisions: 20,
+            onChanged: (v) => setState(() => s.detectionFps = v.round()),
+            onChangeEnd: (_) => s.save()),
+        option('Mute all audio', s.audioMuted, (v) => s.audioMuted = v),
+        option('Sound enabled', s.sound, (v) => s.sound = v),
         option('Invert vertical', s.invert, (v) => s.invert = v),
         option('Left-handed fire', s.mirror, (v) => s.mirror = v),
-        option('Sound', s.sound, (v) => s.sound = v),
         option('Vibrate on kill', s.haptic, (v) => s.haptic = v),
         option('Low graphics (Lite mode)', s.low, (v) => s.low = v),
+        option('Battery saver (8 Hz vision)', s.batterySaver,
+            (v) => s.batterySaver = v),
         option('Registered cover barriers', s.coverEnabled,
             (v) => s.coverEnabled = v),
         option('Clap shield • solo microphone', s.clap, (v) => s.clap = v),
         option('Use grid instead of camera', s.arena, (v) => s.arena = v),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: () => change(s.resetToDefaults),
+          icon: const Icon(Icons.restore),
+          label: const Text('Reset settings to defaults'),
+        ),
       ])));
 }

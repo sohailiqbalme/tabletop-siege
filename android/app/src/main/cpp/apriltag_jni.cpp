@@ -103,13 +103,8 @@ Java_com_tabletopsiege_tabletop_1siege_NativeVisionController_nativeDetect(
     }
 
     // Zero-copy fast path when Y plane is tightly packed; reusable scratch buffer otherwise.
-    image_u8_t im;
-    im.width = width;
-    im.height = height;
-    if (pixelStride == 1 && rowStride == width) {
-        im.stride = width;
-        im.buf = rawPtr;
-    } else {
+    uint8_t* frameBuf = rawPtr;
+    if (pixelStride != 1 || rowStride != width) {
         const size_t needed = static_cast<size_t>(width) * static_cast<size_t>(height);
         if (handle->scratch.size() != needed) {
             handle->scratch.resize(needed);
@@ -126,9 +121,11 @@ Java_com_tabletopsiege_tabletop_1siege_NativeVisionController_nativeDetect(
                 }
             }
         }
-        im.stride = width;
-        im.buf = dst;
+        frameBuf = dst;
     }
+
+    // Aggregate-initialize because image_u8_t declares width/height/stride as const int32_t.
+    image_u8_t im = {width, height, width, frameBuf};
 
     zarray_t* detections = apriltag_detector_detect(handle->detector, &im);
     const int total = zarray_size(detections);
