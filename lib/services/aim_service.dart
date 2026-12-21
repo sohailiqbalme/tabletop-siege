@@ -22,7 +22,9 @@ class AimService {
       : _stream = gyroscopeStream;
   final Stream<GyroscopeEvent>? _stream;
   final VoidCallback? onFallback;
-  final double sensitivity;
+
+  /// Mutable so the settings slider takes effect live (v6).
+  double sensitivity;
   final bool invert;
   final modeNotifier = ValueNotifier(AimMode.gyro);
   AimMode get mode => modeNotifier.value;
@@ -31,6 +33,19 @@ class AimService {
   Timer? _watch;
   DateTime? _last;
   double myAngle = 0, pitch = 0, dragOffset = 0, _bx = 0, _by = 0;
+
+  /// Wall-clock ms of the last gyro sample (0 = none yet). Drag aim is
+  /// always "fresh" because the heading only changes when the player
+  /// drags, so staleness only applies to gyro mode.
+  int lastGyroSampleMs = 0;
+  bool get hasGyroSample => lastGyroSampleMs > 0;
+
+  /// Age of the heading for stale checks; null when gyro never sampled.
+  int? headingAgeMs(int nowMs) {
+    if (mode == AimMode.drag) return 0;
+    if (!hasGyroSample) return null;
+    return nowMs - lastGyroSampleMs;
+  }
   int _count = 0;
   bool calibrating = false, _paused = false, _disposed = false;
   void start() {
@@ -62,6 +77,7 @@ class AimService {
       return;
     }
     _arm();
+    lastGyroSampleMs = DateTime.now().millisecondsSinceEpoch;
     final last = _last;
     _last = e.timestamp;
     if (last == null) return;
@@ -111,6 +127,8 @@ class AimService {
     _vertical(dy * 60 * sensitivity / width);
   }
 
+  /// Calibration: the direction the player faces right now becomes
+  /// heading 0 (facing opponent / arena centre).
   void recenter() {
     myAngle = pitch = dragOffset = 0;
     _last = null;

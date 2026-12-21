@@ -7,7 +7,7 @@ class Settings {
   static const channel = MethodChannel('siege/local');
   static final current = Settings();
   AimMode mode = AimMode.auto;
-  BlasterType blaster = BlasterType.m416Pulse;
+  BlasterType blaster = BlasterType.pistol;
   GameMode gameMode = GameMode.soloWave;
   bool sound = true,
       audioMuted = false,
@@ -18,7 +18,8 @@ class Settings {
       clap = false,
       haptic = false,
       arena = false,
-      coverEnabled = false;
+      coverEnabled = false,
+      reducedFlash = false;
   double sensitivity = 1.0;
   double masterVolume = 1.0;
   double effectsVolume = 0.85;
@@ -31,7 +32,7 @@ class Settings {
 
   void resetToDefaults() {
     mode = AimMode.auto;
-    blaster = BlasterType.m416Pulse;
+    blaster = BlasterType.pistol;
     gameMode = GameMode.soloWave;
     sound = true;
     audioMuted = false;
@@ -43,6 +44,7 @@ class Settings {
     haptic = false;
     arena = false;
     coverEnabled = false;
+    reducedFlash = false;
     sensitivity = 1.0;
     masterVolume = 1.0;
     effectsVolume = 0.85;
@@ -64,15 +66,8 @@ class Settings {
           }
         }
       }
-      final blasterName = m['blaster'];
-      if (blasterName is String) {
-        for (final value in BlasterType.values) {
-          if (value.name == blasterName) {
-            blaster = value;
-            break;
-          }
-        }
-      }
+      // fromName also maps v5 gun names to v6 equivalents.
+      blaster = BlasterType.fromName(m['blaster'] as String?);
       final gmName = m['gameMode'];
       if (gmName is String) {
         for (final value in GameMode.values) {
@@ -92,6 +87,7 @@ class Settings {
       if (m['clap'] is bool) clap = m['clap'] as bool;
       if (m['haptic'] is bool) haptic = m['haptic'] as bool;
       if (m['coverEnabled'] is bool) coverEnabled = m['coverEnabled'] as bool;
+      if (m['reducedFlash'] is bool) reducedFlash = m['reducedFlash'] as bool;
       if (m['sensitivity'] is num && (m['sensitivity'] as num).isFinite) {
         sensitivity = (m['sensitivity'] as num).toDouble().clamp(.5, 2.0);
       }
@@ -131,6 +127,7 @@ class Settings {
         'clap': clap,
         'haptic': haptic,
         'coverEnabled': coverEnabled,
+        'reducedFlash': reducedFlash,
         'sensitivity': sensitivity,
         'masterVolume': masterVolume,
         'effectsVolume': effectsVolume,
