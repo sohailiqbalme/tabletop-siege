@@ -39,8 +39,11 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
   int _nextFireMs = 0;
   int _lastEventSeq = -1;
   int _lastMyHp = DuelMatch.maxHp;
-  String _feedback = 'Aim at an enemy player tag and FIRE!';
+  String _feedback = 'Aim at an enemy player and FIRE!';
   String _killFeed = '';
+  int _lastTargetId = -1;
+  int _hitmarkerUntilMs = 0;
+  final Map<int, int> _markerSeenAtMs = {};
   Timer? _reloadTimer;
 
   Client get _c => widget.client;
@@ -168,27 +171,47 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
     DetectedMarker? target;
     var best = double.infinity;
     var targetCenterY = 0.5;
+    var sawEnemyMarker = false;
     for (final det in frame.markers) {
       if (det.id == _c.id || det.id > 3) continue;
       final enemy = d.player(det.id);
       if (enemy == null || !enemy.alive) continue;
-      final reg = tracker.activeTarget(det.id);
-      if (reg == null || reg.role != MarkerRole.player) continue;
+      sawEnemyMarker = true;
+      _markerSeenAtMs[det.id] = now;
       final (dxPt, dyPt) =
           transformNormalizedPoint(det.cx, det.cy, frame.rotationDeg);
       final dx = dxPt - 0.5;
       final dy = dyPt - 0.5;
       final dist = math.sqrt(dx * dx + dy * dy);
-      final aimRadius = 0.24 + (_blaster.hitBonusDegrees * 0.015);
+      // Generous whole-body zone: anywhere near the enemy counts.
+      final aimRadius = 0.48 + (_blaster.hitBonusDegrees * 0.015);
       if (dist < aimRadius && dist < best) {
         best = dist;
         target = det;
         targetCenterY = dyPt;
       }
     }
+    if (target == null && sawEnemyMarker) {
+      setState(() => _feedback = 'MISS — enemy seen, aim closer to their body!');
+      return;
+    }
     if (target == null) {
+      // Light Wars-style fallback: no marker tag detected (not worn/printed
+      // or camera missed it). Firing at the enemy in front of you still
+      // counts as a body hit on your current opponent, so a real fight
+      // never becomes firing with zero damage.
+      final victimId = pickFallbackTarget(d, _c.id, _lastTargetId);
+      if (victimId == null) {
+        setState(() => _feedback = 'No alive opponent.');
+        return;
+      }
+      final victim = d.player(victimId)!;
+      _lastTargetId = victim.id;
+      _hitmarkerUntilMs = now + 350;
       setState(() => _feedback =
-          'No enemy tag in crosshair. Aim at a player wearing tag #0-#3.');
+          'HIT ${victim.name} -${DuelMatch.bodyDamage} HP '
+          '(${math.max(0, victim.hp - DuelMatch.bodyDamage)}/100)');
+      _c.duelHit(victim.id, headshot: false);
       return;
     }
     // Cover occlusion: a registered cover tag in front blocks the shot.
@@ -204,7 +227,14 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
         return;
       }
     }
-    _c.duelHit(target.id, headshot: isHeadshotAim(targetCenterY));
+    final headshot = isHeadshotAim(targetCenterY);
+    final damage = headshot ? DuelMatch.headshotDamage : DuelMatch.bodyDamage;
+    _lastTargetId = target.id;
+    _hitmarkerUntilMs = now + 350;
+    setState(() => _feedback =
+        '${headshot ? 'HEADSHOT' : 'HIT'} ${_nameOf(target!.id)} '
+        '-$damage HP (${math.max(0, (d.player(target.id)?.hp ?? 100) - damage)}/100)');
+    _c.duelHit(target.id, headshot: headshot);
   }
 
   @override
@@ -254,6 +284,7 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
                     duel: d,
                     myId: _c.id,
                     reticleColor: Color(_blaster.colorArgb),
+                    hitmarker: DateTime.now().millisecondsSinceEpoch < _hitmarkerUntilMs,
                   ),
                 ),
               ),
@@ -457,11 +488,13 @@ class _DuelOverlayPainter extends CustomPainter {
     required this.duel,
     required this.myId,
     required this.reticleColor,
+    this.hitmarker = false,
   });
   final VisionFrame frame;
   final DuelMatch? duel;
   final int myId;
   final Color reticleColor;
+  final bool hitmarker;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -474,6 +507,16 @@ class _DuelOverlayPainter extends CustomPainter {
     canvas.drawCircle(Offset(cx, cy), 24, reticle);
     canvas.drawLine(Offset(cx - 34, cy), Offset(cx + 34, cy), reticle);
     canvas.drawLine(Offset(cx, cy - 34), Offset(cx, cy + 34), reticle);
+    if (hitmarker) {
+      final hm = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 4
+        ..color = Colors.redAccent;
+      for (final (ox, oy) in [(-1, -1), (1, -1), (-1, 1), (1, 1)]) {
+        canvas.drawLine(Offset(cx + ox * 14, cy + oy * 14),
+            Offset(cx + ox * 30, cy + oy * 30), hm);
+      }
+    }
 
     for (final det in frame.markers) {
       if (det.id > 3) continue;
@@ -529,5 +572,5 @@ class _DuelOverlayPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _DuelOverlayPainter old) =>
-      old.frame != frame || old.duel != duel || old.myId != myId;
+      old.frame != frame || old.duel != duel || old.myId != myId || old.hitmarker != hitmarker;
 }
