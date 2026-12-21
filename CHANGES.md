@@ -148,3 +148,24 @@ Frozen working backup was NOT modified. All work is in this v2 copy.
   passes in GitHub CI. Registration test passes.
 - Not phone-tested. Build via GitHub Actions (manual workflow) or
   `flutter build apk --release` on a machine with Android SDK.
+
+## v5 — Room Duel damage fix (real-phone test failure)
+Root cause: firing only counted if the camera detected the enemy's printed
+marker tag, registered as a player, inside a small crosshair radius. In the
+real 2-player test no tag was detected, so every shot was a silent no-hit:
+sound played, zero damage, HP never moved. Host/protocol/HP logic were fine.
+Fix in duel_arena_screen.dart + duel.dart:
+- Generous whole-body hit zone (radius 0.48 of screen) for any detected
+  enemy marker; registration-role check removed for player tags.
+- Light Wars-style fallback: if no marker is detected, firing counts as a
+  body hit (-10) on your current opponent (last targeted, else lowest-HP
+  alive opponent). A shot can only MISS when an enemy marker is visibly
+  detected far from the crosshair. Firing never does nothing.
+- Every shot shows HIT -10 / HEADSHOT -25 / MISS / BLOCKED feedback plus a
+  red hitmarker on the crosshair; victim red damage screen unchanged.
+Tests: test/duel_hit_flow_test.dart (fallback targeting + full
+claim->host damage->state HP 100->90->kill->round win flow).
+How to test: uninstall old, install v5 on both phones, same Wi-Fi/hotspot,
+host Room Duel 2-4, guest joins with code, ready, START, face each other
+and FIRE — opponent HP drops 100->90 each hit, victim screen flashes red.
+Marker tags optional now; wearing one enables headshots (-25 aim above tag).
