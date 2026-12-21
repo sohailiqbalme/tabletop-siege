@@ -4,6 +4,7 @@ import '../services/device_capability.dart';
 import '../services/settings.dart';
 import 'diagnostics_screen.dart';
 import 'game_screen.dart';
+import 'marker_ar_screen.dart';
 import 'room_screen.dart';
 import 'settings_screen.dart';
 
@@ -223,6 +224,16 @@ class _StartScreenState extends State<StartScreen> {
                           ),
                           icon: const Icon(Icons.timer, size: 18),
                           label: const Text('Training'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () => Navigator.push(
+                            context,
+                            MaterialPageRoute<void>(
+                              builder: (_) => const MarkerArScreen(),
+                            ),
+                          ),
+                          icon: const Icon(Icons.qr_code_scanner, size: 18),
+                          label: const Text('Marker AR'),
                         ),
                       ],
                     ),

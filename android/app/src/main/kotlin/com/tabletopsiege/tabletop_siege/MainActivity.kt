@@ -13,9 +13,11 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private var multicastLock: WifiManager.MulticastLock? = null
+    private var visionController: NativeVisionController? = null
 
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
+        visionController = NativeVisionController(this, engine)
         val prefs = getSharedPreferences("controls", MODE_PRIVATE)
         val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
 
@@ -110,6 +112,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        visionController?.dispose()
+        visionController = null
         try {
             if (multicastLock?.isHeld == true) {
                 multicastLock?.release()

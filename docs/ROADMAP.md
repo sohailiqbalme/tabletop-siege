@@ -12,11 +12,14 @@
 - [x] 3D projected starship renderer (`ShipRenderer`) matching raycast hitboxes + `Referee` modelName sync
 - [x] Layered M416 gunshot, enemy attack, looping thruster engine hum, and siege combat audio cues
 - [x] Session-linked `MarkerTracker` pure-Dart registry interface
+- [x] Native Android **CameraX + Flutter `SurfaceTexture`** engine (`NativeVisionController.kt`, zero full-frame copies over Platform Channels)
+- [x] Vendored **AprilTag v3.4.2 (`tag36h11`)** pure-C library compiled via **CMake + NDK `28.2.13676358` + JNI** (`apriltag_jni.cpp`)
+- [x] **Live Marker AR** diagnostic & cover-occlusion screen (`MarkerArScreen`) wired to `MarkerTracker` & `TrackingManager`
 
-## Pending / Future Research Phases
-- [ ] Physical two-phone and low-end (2 GB RAM) benchmarking & FPS profiling
-- [ ] Printed AprilTag marker pack + optional native C++/JNI detector plugin feeding `MarkerTracker`
-- [ ] Real-world room anchor calibration across multiple phones for shared physical cardboard cover
+## Pending / Physical-Device Only
+- [ ] Physical two-phone camera verification with printed `tag36h11` markers (`docs/APRILTAG_SETUP.md`)
+- [ ] End-to-end two-phone live marker hit sync over LAN TCP/UDP (currently single-device hit/cover prototype + LAN virtual squad battle are verified separately)
+- [ ] Low-end (2 GB RAM) FPS / RAM / thermal profiling (`30 FPS` preview, `10–15 FPS` vision target)
+- [ ] Shared multi-phone calibration across stationary arena anchor markers
 - [ ] Optional ARCore Depth API occlusion tier for `ADVANCED` devices
-- [ ] Expand Squad protocol & lobby UI beyond 4 players (5–8 player FFA / Team Battle / CTF)
 - [ ] Release keystore signing in GitHub Secrets for Play Store / GitHub Releases distribution

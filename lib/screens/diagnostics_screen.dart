@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import '../network/discovery.dart';
 import '../services/device_capability.dart';
 import '../services/settings.dart';
+import 'marker_ar_screen.dart';
 
 /// Device Compatibility & LAN Diagnostics screen (LightWars Lite Phase 1).
 class DiagnosticsScreen extends StatefulWidget {
@@ -145,6 +146,16 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
                     FilledButton(
                       onPressed: _applyRecommended,
                       child: Text('Apply ${profile.label} Profile'),
+                    ),
+                    const SizedBox(height: 6),
+                    OutlinedButton.icon(
+                      onPressed: () => Navigator.push(
+                        context,
+                        MaterialPageRoute<void>(
+                            builder: (_) => const MarkerArScreen()),
+                      ),
+                      icon: const Icon(Icons.qr_code_scanner, size: 18),
+                      label: const Text('Open Live Marker AR'),
                     ),
                   ],
                 ),
