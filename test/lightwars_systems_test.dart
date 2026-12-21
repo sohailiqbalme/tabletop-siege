@@ -119,11 +119,11 @@ void main() {
   });
 
   group('BlasterType loadout', () {
-    test('Viper Rail deals 2 damage and takes longer cooldown than M416', () {
-      expect(BlasterType.viperBurst.damage, 2);
-      expect(BlasterType.viperBurst.cooldownMs,
-          greaterThan(BlasterType.m416Pulse.cooldownMs));
-      expect(BlasterType.scatterArc.hitBonusDegrees, greaterThan(0));
+    test('Sniper hits hardest and slowest; shotgun spread is forgiving', () {
+      expect(BlasterType.sniper.duelDamage, 34);
+      expect(BlasterType.sniper.cooldownMs,
+          greaterThan(BlasterType.pistol.cooldownMs));
+      expect(BlasterType.shotgun.hitBonusDegrees, greaterThan(0));
     });
   });
 

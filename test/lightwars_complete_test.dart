@@ -220,8 +220,8 @@ void main() {
     test('Camera AR modes require markers; Settings mute zeros volume', () {
       expect(GameMode.cameraArDuel.usesCameraMarkers, isTrue);
       expect(GameMode.soloWave.usesCameraMarkers, isFalse);
-      expect(BlasterType.viperBurst.energyPerShot,
-          greaterThan(BlasterType.m416Pulse.energyPerShot));
+      expect(BlasterType.smg.magazineSize,
+          greaterThan(BlasterType.sniper.magazineSize));
 
       final s = Settings.current;
       s.audioMuted = true;
@@ -239,12 +239,14 @@ void main() {
       MaterialApp(home: RegistrationScreen(registry: reg, playerId: 0)),
     );
     expect(find.text('Player Registration'), findsOneWidget);
+    final listScrollable = find
+        .descendant(
+          of: find.byType(ListView),
+          matching: find.byType(Scrollable),
+        )
+        .first;
     final tagLabel = find.text('tag36h11 ID #0 • ALPHA');
-    final listScrollable = find.descendant(   
-      of: find.byType(ListView),
-    matching: find.byType(Scrollable),    
-      ).first;
-      await tester.scrollUntilVisible(tagLabel, 120, scrollable: listScrollable);
+    await tester.scrollUntilVisible(tagLabel, 120, scrollable: listScrollable);
     expect(tagLabel, findsOneWidget);
     final btn = find.text('Confirm Registration');
     await tester.scrollUntilVisible(btn, 120, scrollable: listScrollable);
