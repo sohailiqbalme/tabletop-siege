@@ -30,6 +30,7 @@ flutter:
     - assets/images/drone.png
     - assets/images/tank.png
     - assets/images/crosshair.png
+    - assets/images/logo.png
     - assets/images/explosion.png
     - assets/audio/fire.wav
     - assets/audio/hit.wav
