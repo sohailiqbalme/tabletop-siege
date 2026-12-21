@@ -13,20 +13,32 @@ class Settings {
       haptic = false,
       arena = false;
   double sensitivity = 1;
+
   Future<void> load() async {
     try {
       final m = await channel.invokeMapMethod<String, Object?>('read');
       if (m == null) return;
-      mode = AimMode.values.byName(m['mode'] as String);
-      arena = m['arena'] == true;
-      sound = m['sound'] as bool;
-      low = m['low'] as bool;
-      mirror = m['mirror'] as bool;
-      invert = m['invert'] as bool;
-      clap = m['clap'] as bool;
-      haptic = m['haptic'] as bool;
-      sensitivity = (m['sensitivity'] as num).toDouble().clamp(.5, 2.0);
-    } on Exception {
+      final modeName = m['mode'];
+      if (modeName is String) {
+        for (final value in AimMode.values) {
+          if (value.name == modeName) {
+            mode = value;
+            break;
+          }
+        }
+      }
+      if (m['arena'] is bool) arena = m['arena'] as bool;
+      if (m['sound'] is bool) sound = m['sound'] as bool;
+      if (m['low'] is bool) low = m['low'] as bool;
+      if (m['mirror'] is bool) mirror = m['mirror'] as bool;
+      if (m['invert'] is bool) invert = m['invert'] as bool;
+      if (m['clap'] is bool) clap = m['clap'] as bool;
+      if (m['haptic'] is bool) haptic = m['haptic'] as bool;
+      final sens = m['sensitivity'];
+      if (sens is num && sens.isFinite) {
+        sensitivity = sens.toDouble().clamp(.5, 2.0);
+      }
+    } on Object {
       return;
     }
   }
@@ -44,7 +56,7 @@ class Settings {
         'haptic': haptic,
         'sensitivity': sensitivity
       });
-    } on Exception {
+    } on Object {
       return;
     }
   }

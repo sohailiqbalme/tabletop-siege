@@ -63,9 +63,9 @@ class Client implements MatchPort {
   Arena previous = Arena(), current = Arena();
   int received = 0;
   Future<void> create(InternetAddress ip, Future<bool> Function(String) approve,
-      {int port = tcpPort}) async {
+      {int port = tcpPort, InternetAddress? bindAddress}) async {
     address = ip;
-    final h = await Host.open(ip, name, mode, receive, approve,
+    final h = await Host.open(bindAddress ?? ip, name, mode, receive, approve,
         port: port, now: time, automatic: !manual);
     if (closed) {
       await h.close();

@@ -2,16 +2,19 @@ import 'aim_math.dart';
 import 'enemy.dart';
 import 'simulation.dart';
 
-class Position implements Target {
+class Position implements Target, DynamicEnemyType {
   Position(Enemy e)
       : id = e.id,
         angle = e.angle,
         pitch = e.pitch,
-        progress = e.progress;
+        progress = e.progress,
+        modelName = e.modelName;
   @override
   final int id;
   @override
   final double angle, pitch, progress;
+  @override
+  final String modelName;
   @override
   bool get active => true;
 }

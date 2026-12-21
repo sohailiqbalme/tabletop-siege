@@ -58,6 +58,7 @@ jobs:
         run: flutter build apk --release --split-per-abi
 
       - name: Report APK sizes
+        if: false # Packaging is gated by android-apk.yml
         run: |
           ls -lh build/app/outputs/flutter-apk/
           for f in build/app/outputs/flutter-apk/*.apk; do
@@ -67,6 +68,7 @@ jobs:
           done
 
       - name: Upload APK artifacts
+        if: false # Packaging is gated by android-apk.yml
         uses: actions/upload-artifact@v4
         with:
           name: tabletop-siege-apks

@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 
 import '../services/aim_service.dart';
 import 'enemy.dart';
+import 'ship_renderer.dart';
 import 'simulation.dart';
 import '../services/settings.dart';
 import 'package:flutter/services.dart';
@@ -132,8 +133,6 @@ class SiegeGame extends FlameGame {
   static const int _explosionPoolSize = 8;
 
   static const List<String> _imageAssets = <String>[
-    'drone.png',
-    'tank.png',
     'crosshair.png',
     'explosion.png',
   ];
@@ -141,7 +140,15 @@ class SiegeGame extends FlameGame {
   static const List<String> _audioAssets = <String>[
     'fire.wav',
     'hit.wav',
+    'enemy_attack.wav',
     'game_over.wav',
+    'siege/armor.wav',
+    'siege/blast.wav',
+    'siege/impact.wav',
+    'siege/shield.wav',
+    'siege/victory.wav',
+    'siege/defeat.wav',
+    'siege/warning.wav',
   ];
 
   final AimService aimService;
@@ -158,12 +165,6 @@ class SiegeGame extends FlameGame {
   );
 
   // Pre-allocated scratch paints & geometry.
-  final Paint _enemyPaint = Paint()..filterQuality = FilterQuality.low;
-  final Paint _flashPaint = Paint()
-    ..colorFilter = const ColorFilter.mode(
-      Color(0x99FFFFFF),
-      BlendMode.srcATop,
-    );
   final Paint _explosionPaint = Paint()..filterQuality = FilterQuality.low;
   final Paint _crosshairPaint = Paint()..filterQuality = FilterQuality.low;
   final Paint _lockPaint = Paint()
@@ -198,12 +199,14 @@ class SiegeGame extends FlameGame {
   ];
   final Path _arrowPath = Path();
 
-  Sprite? _droneSprite;
-  Sprite? _tankSprite;
   Sprite? _crosshairSprite;
   Sprite? _explosionSprite;
 
+  final ShipRenderer _shipRenderer = ShipRenderer();
   final _pools = <String, AudioPool>{};
+  AudioPlayer? _enginePlayer;
+  bool _enginePlaying = false;
+  int _lastWarningTick = -1000;
   bool _assetsLoaded = false, _closed = false;
   double _muzzleFlashTimer = 0.0;
   double _damageFlashTimer = 0.0;
@@ -216,8 +219,6 @@ class SiegeGame extends FlameGame {
   Future<void> onLoad() async {
     await super.onLoad();
     await Flame.images.loadAll(_imageAssets);
-    _droneSprite = Sprite(Flame.images.fromCache('drone.png'));
-    _tankSprite = Sprite(Flame.images.fromCache('tank.png'));
     _crosshairSprite = Sprite(Flame.images.fromCache('crosshair.png'));
     _explosionSprite = Sprite(Flame.images.fromCache('explosion.png'));
     _assetsLoaded = true;
@@ -229,15 +230,35 @@ class SiegeGame extends FlameGame {
     for (final name in _audioAssets) {
       if (_closed) return;
       try {
-        final pool = await FlameAudio.createPool(name, maxPlayers: 2);
+        final maxPlayers = name == 'fire.wav' ? 4 : 2;
+        final pool = await FlameAudio.createPool(name, maxPlayers: maxPlayers);
         if (_closed) {
           await pool.dispose();
           return;
         }
         _pools[name] = pool;
-      } on Exception {
-        return;
+      } on Object {
+        continue;
       }
+    }
+  }
+
+  Future<void> _updateEngineAudio() async {
+    if (_closed) return;
+    final bool shouldPlay =
+        Settings.current.sound && !arena.ended && arena.count > 0;
+    if (shouldPlay == _enginePlaying) return;
+    _enginePlaying = shouldPlay;
+    try {
+      if (shouldPlay) {
+        _enginePlayer = await FlameAudio.loop('enemy_move.wav', volume: 0.16);
+      } else {
+        await _enginePlayer?.stop();
+        await _enginePlayer?.dispose();
+        _enginePlayer = null;
+      }
+    } on Object {
+      _enginePlaying = false;
     }
   }
 
@@ -251,11 +272,20 @@ class SiegeGame extends FlameGame {
     for (final s in _explosionPool) {
       if (s.active) s.update(dt);
     }
+    _updateEngineAudio();
+    final c = arena.carrier;
+    if (c != null &&
+        c.pulse - arena.tick <= 60 &&
+        c.pulse - arena.tick > 0 &&
+        arena.tick - _lastWarningTick >= 90) {
+      _lastWarningTick = arena.tick;
+      _playSfx('siege/warning.wav', volume: 0.6);
+    }
   }
 
   void muzzle() {
     _muzzleFlashTimer = .11;
-    _playSfx('fire.wav');
+    _playSfx('fire.wav', volume: 0.85);
   }
 
   void feedback(String effect, double angle, double pitch) {
@@ -265,13 +295,32 @@ class SiegeGame extends FlameGame {
       final x = projectAngleToScreenX(
           normalizeAngleDiff(angle, aimService.myAngle), size.x);
       final y = projectY(pitch - aimService.pitch, size.x, size.y);
-      if (x.isFinite && y.isFinite) _spawnExplosion(x, y, size.x * .26);
+      if (x.isFinite && y.isFinite) _spawnExplosion(x, y, size.x * .30);
     }
-    if (Settings.current.haptic && effect == 'kill') {
+    if (Settings.current.haptic && (effect == 'kill' || effect == 'impact')) {
       HapticFeedback.lightImpact();
     }
-    if (effect == 'break') _playSfx('fire.wav');
-    _playSfx(effect == 'end' ? 'game_over.wav' : 'hit.wav');
+    switch (effect) {
+      case 'armor':
+        _playSfx('siege/armor.wav', volume: 0.72);
+      case 'break':
+        _playSfx('siege/blast.wav', volume: 0.82);
+        _playSfx('hit.wav', volume: 0.65);
+      case 'kill':
+        _playSfx('siege/blast.wav', volume: 0.80);
+        _playSfx('hit.wav', volume: 0.55);
+      case 'impact':
+        _playSfx('enemy_attack.wav', volume: 0.85);
+        _playSfx('siege/impact.wav', volume: 0.60);
+      case 'shield':
+        _playSfx('siege/shield.wav', volume: 0.78);
+      case 'end':
+        _playSfx(arena.hp > 0 ? 'siege/victory.wav' : 'siege/defeat.wav',
+            volume: 0.85);
+        _playSfx('game_over.wav', volume: arena.hp > 0 ? 0.0 : 0.45);
+      default:
+        _playSfx('hit.wav', volume: 0.75);
+    }
   }
 
   void _spawnExplosion(double x, double y, double baseSize) {
@@ -291,20 +340,15 @@ class SiegeGame extends FlameGame {
     _explosionPool[oldest].reset(x: x, y: y, baseSize: baseSize);
   }
 
-  Future<void> _playSfx(String fileName) async {
-    if (!Settings.current.sound || _closed) return;
+  Future<void> _playSfx(String fileName, {double volume = 0.7}) async {
+    if (!Settings.current.sound || _closed || volume <= 0) return;
     final pool = _pools[fileName];
     if (pool == null) return;
     try {
-      await pool.start(volume: .7);
-    } on Exception {
+      await pool.start(volume: volume);
+    } on Object {
       return;
     }
-  }
-
-  double _computeSpriteSize(Enemy enemy, double screenWidth) {
-    final double base = screenWidth * 0.24 * enemy.type.baseSizeFactor;
-    return base * enemy.screenScale();
   }
 
   @override
@@ -368,16 +412,22 @@ class SiegeGame extends FlameGame {
         }
       }
     }
-    // 3. Draw enemies and off-screen edge indicators.
+    // 3. Draw 3D starships (exact model geometry matching raycast hitboxes) and edge indicators.
     final locked = choose(_enemyPool, myAngle, aimService.pitch);
     for (int k = 0; k < activeLen; k++) {
       final Enemy enemy = _enemyPool[_drawOrder[k]];
       final double diff = enemy.angleDiffFrom(myAngle);
-      final double ex = projectAngleToScreenX(diff, w);
-      final double spriteSize = _computeSpriteSize(enemy, w);
       final double ey = projectY(enemy.pitch - aimService.pitch, w, h);
 
-      if (!ey.isFinite || !ex.isFinite) {
+      final (double, double, double)? projected = _shipRenderer.drawShip(
+          canvas, enemy, myAngle, aimService.pitch, w, h, _pulseTime);
+      final bool centerVisible = projected != null &&
+          projected.$1 >= 0 &&
+          projected.$1 <= w &&
+          projected.$2 >= 0 &&
+          projected.$2 <= h;
+
+      if (!centerVisible) {
         if (identical(enemy, urgent)) {
           if (diff.abs() <= 30) {
             canvas.save();
@@ -391,40 +441,26 @@ class SiegeGame extends FlameGame {
                 canvas, w, ey.clamp(h * .29, h * .67), diff < 0, enemy);
           }
         }
-        continue;
+        if (projected == null) continue;
       }
 
-      final Sprite? sprite =
-          enemy.type == EnemyType.tank || enemy.type == EnemyType.carrier
-              ? _tankSprite
-              : _droneSprite;
-      if (sprite != null) {
-        final double half = spriteSize * 0.5;
-        final Rect rect =
-            Rect.fromLTWH(ex - half, ey - half, spriteSize, spriteSize);
-        sprite.renderRect(
-          canvas,
-          rect,
-          overridePaint: enemy.hitFlashTimer > 0.0 ? _flashPaint : _enemyPaint,
-        );
-      }
-
-      _symbol(canvas, enemy, ex, ey - spriteSize * .65 - 9, 7);
+      final (double ex, double sy, double spriteSize) = projected;
+      _symbol(canvas, enemy, ex, sy - spriteSize * .52 - 12, 7);
       for (var i = 0; i < 4; i++) {
         if (arena.marks[i] == enemy.id || enemy.first == i) {
           _icon.color = colors[i];
-          final center = Offset(ex + (i - 1.5) * 12, ey + spriteSize * .57);
+          final center = Offset(ex + (i - 1.5) * 12, sy + spriteSize * .52);
           canvas.drawCircle(center, 6, _icon);
           canvas.drawCircle(center, 6, _arrowOutlinePaint);
         }
       }
       if (enemy.armored) {
-        _armor(canvas, ex, ey + spriteSize * .42, enemy.segments);
+        _armor(canvas, ex, sy + spriteSize * .40, enemy.segments);
       }
-      // Show segmented HP bar above multi-HP enemies (Tanks).
+      // Show segmented HP bar above multi-HP enemies (Tanks, Interceptors, Carriers).
       if (enemy.maxHp > 1) {
         _drawHealthBar(
-            canvas, ex, ey - spriteSize * 0.58, spriteSize * 0.72, enemy);
+            canvas, ex, sy - spriteSize * 0.46, spriteSize * 0.68, enemy);
       }
     }
 
@@ -590,6 +626,14 @@ class SiegeGame extends FlameGame {
 
   void closeSounds() {
     _closed = true;
+    _enginePlaying = false;
+    try {
+      _enginePlayer?.stop();
+      _enginePlayer?.dispose();
+    } on Object {
+      // Ignore audio teardown failures on background/exit.
+    }
+    _enginePlayer = null;
     for (final pool in _pools.values) {
       pool.dispose();
     }

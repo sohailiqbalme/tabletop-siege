@@ -33,6 +33,8 @@ flutter:
     - assets/images/explosion.png
     - assets/audio/fire.wav
     - assets/audio/hit.wav
+    - assets/audio/enemy_attack.wav
+    - assets/audio/enemy_move.wav
     - assets/audio/game_over.wav
     - assets/models/siege.json
     - assets/audio/siege/

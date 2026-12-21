@@ -103,8 +103,9 @@ Vec3 enemyOrigin(double yawDegrees, double pitchDegrees, double progress) {
   final distance = 10 - 7 * progress.clamp(0, 1);
   final yaw = yawDegrees * math.pi / 180;
   final pitch = pitchDegrees * math.pi / 180;
-  return Vec3(distance * math.sin(yaw), distance * math.sin(pitch),
-      distance * math.cos(yaw));
+  final horiz = distance * math.cos(pitch);
+  return Vec3(horiz * math.sin(yaw), distance * math.sin(pitch),
+      horiz * math.cos(yaw));
 }
 
 /// Screen geometry and hit geometry share model parts and an immutable pose.

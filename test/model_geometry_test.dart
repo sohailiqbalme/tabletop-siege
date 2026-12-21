@@ -1,6 +1,9 @@
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tabletop_siege/game/aim_math.dart';
+import 'package:tabletop_siege/game/enemy.dart';
 import 'package:tabletop_siege/game/model_geometry.dart';
+import 'package:tabletop_siege/game/referee.dart';
 
 void main() {
   final models =
@@ -33,5 +36,25 @@ void main() {
         intersectCuboid(const Ray3(Vec3(0, 0, 0), Vec3(0, 0, -1)), a), isNull);
     expect(
         intersectCuboid(const Ray3(Vec3(2, 0, 0), Vec3(0, 0, 1)), a), isNull);
+  });
+  test('enemyOrigin aligns with centerRay at elevated yaw and pitch', () {
+    for (final (yaw, pitch) in <(double, double)>[
+      (0, 25),
+      (-30, 20),
+      (40, -15),
+    ]) {
+      final ray = centerRay(yaw, pitch);
+      final origin = enemyOrigin(yaw, pitch, 0.3);
+      final hit = firstModelHit(ray, [(1, 'scout', origin)]);
+      expect(hit?.$1, 1, reason: 'Failed alignment at yaw=$yaw pitch=$pitch');
+    }
+  });
+  test('Referee Position preserves modelName for non-scout enemies', () {
+    final carrier = Enemy()
+      ..reset(type: EnemyType.carrier, angle: 0, travelDuration: 10, id: 7);
+    final pos = Position(carrier);
+    expect(pos.modelName, 'carrier');
+    // Outer hangar pod hits carrier model, misses smaller scout model.
+    expect(choose<Position>([pos], 14, 0)?.id, 7);
   });
 }
