@@ -1,3 +1,187 @@
+# Tabletop Siege v7 — Polish + QA Loop (Dec 22, 2026)
+
+Built from a copy of v6 (v6/v5/backups untouched). QA audit of the duel
+flow first, then lightweight polish from `docs/research-notes.md` P0.
+No new packages, no protocol version change (old-shape messages still
+valid), v6 heading/calibration targeting and fallbacks unchanged.
+
+## Bugs found + fixed
+
+1. **Podium reconnect loop (host)**: match-over sent no traffic, so
+   guests saw 4 s of silence, dropped and reconnect-looped with a
+   flickering "Reconnecting…" over the results. Host now heartbeats
+   DUEL_STATE every 1 s in every phase.
+2. **Host backgrounding on the podium auto-restarted the match**:
+   pause/resume armed the countdown and `begin()` created a fresh
+   match. A finished duel can no longer be paused or auto-begun.
+3. **Pause burned the round clock**: backgrounding the host counted
+   toward the 120 s round (instant timeout on return) and the
+   next-round break. Duel deadlines now shift by the paused span +
+   resume countdown, and duel progression is frozen during countdown.
+4. **Ghost players**: a player who left mid-duel stayed alive forever —
+   rounds could only end by shooting the ghost or waiting out the
+   timer. Explicit LEAVE and reconnect-window expiry (15 s) now
+   forfeit: eliminated, never revived, round/match decided at once
+   (2v2 continues 1v2 until a whole team is gone). `nextRound()` also
+   decides immediately if everyone else left during the break.
+5. **Ammo not refilled for an untouched round winner**: refill keyed
+   on HP increasing, so a 100 HP winner kept a half-empty magazine.
+   Refill now keys on the round number and cancels any carried-over
+   reload / held FIRE / AIM.
+6. **Gun-switch ammo exploits/overflow**: switching to a smaller
+   magazine left ammo above the max (e.g. 30/5, progress > 1), and
+   switching mid-reload conjured the bigger magazine. Ammo is clamped
+   and reload captures the gun being reloaded.
+7. **Impossible shots recorded MISS events**: dead/self/friendly-fire
+   claims aimed away recorded a miss and spammed kill feeds before
+   rejection. Host now rejects them up front.
+8. **Rematch dropped briefly-disconnected guests**: rematch removed
+   every offline player, including one in a 1 s Wi-Fi gap. Players
+   inside their 15 s reconnect window keep their slot (duel + wave).
+9. **Wave results crash**: a player who left after END was missing
+   from the roster and `_resultTile` threw on `firstWhere`. Falls back
+   to "Player N". Results also sorted by kills.
+10. **Team timeout stats**: timeout wins did not credit the winner's
+    `roundWins` (elimination wins did) — podium numbers were wrong.
+11. **Stale state**: `resetMatch()` kept last-hit/miss events and left
+    flags; client kept a stale duel countdown after rematch. Both
+    cleared. Mixed/invalid team maps can no longer index
+    `teamRoundWins[-1]`.
+12. **Room screen**: double-tap Connect could spawn two hosts/clients
+    (re-entry guard added); join-dialog text controller leaked
+    (disposed); lobby showed ALPHA/BRAVO labels in FFA/squad lobbies
+    (now only in a 4-player duel).
+13. **Wave pause menu**: returning from background resumed the game
+    under the open pause menu; the menu now owns the resume. `_cue`
+    setState is mounted-guarded. Reload button now explains itself
+    (full magazine / next round) instead of doing nothing silently.
+
+## Polish (research-notes P0, lightweight)
+
+- **Home = 3 mode cards**: ROOM DUEL 2-4 (Room Duel + Join room),
+  TABLETOP DEFENSE (PLAY + Create room), MARKER AR + TRAINING —
+  staggered fade/rise entrance, PLAY visible without scrolling on
+  small screens, all previous labels kept.
+- **LOCKED target indicator** in the duel HUD: `◎ LOCKED: name`
+  (green, reticle turns green) for marker-tag lock or calibrated
+  heading-cone lock; clear amber `MISS ZONE — turn toward name` /
+  `aim closer to their body`; honest `TARGET: name • centred aim`
+  when uncalibrated. Updates with the camera frame.
+- **Podium**: sorted standings with medals, team score, YOU marker,
+  big one-tap `REMATCH — back to lobby` for the host, waiting text
+  for guests. Calibration card / round banner / podium fade-rise in.
+- **Left-handed AIM/FIRE swap**: the existing Settings toggle (was
+  wave-only) now swaps the duel rings; relabelled accordingly.
+- **Sound check**: fire = fire.wav, hit taken/dealt = hit.wav, kill =
+  siege/blast.wav, eliminated = siege/defeat.wav, match win/lose =
+  siege/victory.wav / defeat.wav (once, not on reconnect). Wave mode
+  sounds were already wired. All respect sound/volume settings.
+- **Settings**: PLAY SAFE checklist (stand in one spot, stop word,
+  offline-LAN privacy) from the research notes.
+
+## Verification
+
+- `flutter analyze`: No issues found.
+- `flutter test` excluding `network_test.dart` (known VM UDP timeout,
+  passes CI): **116 passed** (104 v6 + 12 new `test/v7_qa_test.dart`:
+  forfeit 2P/2v2/never-revive, team-timeout stats, resetMatch stale
+  clear, podium heartbeat, podium background no-restart, pause clock
+  shift, friendly/dead/self shot rejection, disconnect-expiry
+  forfeit, rematch slot keeping, 3-card home, LOCKED/TARGET indicator
+  + ammo refill + left-handed swap widget test).
+- Not phone-tested. Honest limits: heading is still gyro/drag-relative
+  to the calibration tap (drift possible; recalibrate or Skip);
+  LOCKED in tagless mode means "inside your heading cone", not camera
+  recognition of a person; host still trusts the client's blaster
+  choice and 90 ms shot rate limit (no per-gun cooldown / shotSeq
+  dedupe enforcement — normal client enforces cooldowns); a departed
+  player's slot is only freed at rematch; 2v2 is still automatic at
+  4 players.
+
+## Changed files (for GitHub upload)
+
+- `lib/game/duel.dart`
+- `lib/network/host.dart`
+- `lib/network/client.dart`
+- `lib/screens/duel_arena_screen.dart`
+- `lib/screens/start_screen.dart`
+- `lib/screens/room_screen.dart`
+- `lib/screens/settings_screen.dart`
+- `lib/screens/game_screen.dart`
+- `test/v7_qa_test.dart` (new)
+- `CHANGES.md`
+
+---
+
+# Tabletop Siege v6 — Core Gameplay: Heading Targeting, Guns, 2v2 (Dec 22, 2026)
+
+Built from a copy of v5 (v5/v4/backups untouched). Working > fancy:
+every new system keeps the v5 fallback so a demo shot never does nothing.
+
+## 1. Heading / calibration targeting (Light Wars-style)
+- New pure logic `lib/game/heading_targeting.dart`: cone hit/miss,
+  wrap-around angles, relative bearings around the circle, damage
+  direction, stale/missing-heading fallback.
+- Duel start shows a CALIBRATE card: face your opponent / arena centre,
+  tap CALIBRATE = heading 0 (Skip keeps v5 centred aim). Recalibrate
+  button stays in the HUD; heading degrees shown live.
+- Players broadcast heading ~4x/s (new validated `HEADING` message,
+  host rate-limits); shots carry heading/calibrated/blaster. Host is
+  authoritative: hit inside a generous 40° cone of the opponent's
+  relative direction (shotgun +12°, SMG +2°, sniper -10°, AIM-hold +8°),
+  MISS with feedback when aiming away. Uncalibrated / missing / stale
+  (>3 s) heading falls back to the v5 centred-aim body hit.
+- Marker-tag lock (camera sees enemy tag near crosshair) bypasses the
+  cone and still enables headshots; cover blocking unchanged.
+- 4 players around a circle: opposite player is straight ahead,
+  neighbours are ±45° — you must turn toward a side player to hit them.
+
+## 2. AIM + FIRE rings UI (duel arena)
+- Bottom-left AIM ring (hold = crosshair shrinks/steadies, wider cone),
+  bottom-right FIRE ring (tap or hold to keep firing), big ammo count
+  (e.g. Pistol 9/12) + reload button + auto-reload on empty.
+- Round timer HUD (2:00 rounds, host clock; timeout = highest-HP
+  player/team wins the round), kill feed (last 3 events), red
+  hit-direction arc showing where damage came from, team score badge.
+
+## 3. Guns (selectable on home, in lobby, and in Settings)
+- Pistol 10 dmg / head 25, 300 ms, 12 mag. SMG 6 / head 12, 110 ms,
+  30 mag. Shotgun spread: 24 close (<=2 m), 16 mid, 10 far, head 24,
+  850 ms, 6 mag, widest cone. Sniper 34 / head 100 (only one-shot,
+  head only), 1400 ms, 5 mag, narrowest cone.
+- Damage applied consistently in room duel (host), marker duel, and
+  wave mode (bot-HP scale 1/1/2/3). Old v5 gun names in saved settings
+  map to the closest v6 gun.
+
+## 4. Teams 2v2
+- Exactly 4 players = ALPHA (slots 0,2) vs BRAVO (slots 1,3), friendly
+  fire off (host rejects + fallback targeting skips teammates +
+  teammate markers render green). Round ends when a whole team is
+  eliminated; first team to 3 round wins takes the match.
+- 2-3 players stay free-for-all, unchanged.
+
+## 5. Settings / safety
+- Sensitivity slider now applies live to duel aim (gyro + drag).
+- Haptics toggle (existing, relabelled) and new Reduced flash /
+  damage-effects safety toggle (weaker vignette, no blur/shake),
+  both persisted. Diagnostics screen unchanged and working.
+
+## Verification
+- `flutter analyze`: No issues found.
+- `flutter test` excluding `network_test.dart` (known VM UDP timeout,
+  passes CI): all passed, including new `test/v6_core_test.dart`
+  (22 tests: cone hit/miss, wrap-around, fallback, bearings, gun stats
+  + shotgun falloff, friendly fire, team round/match win, timer +
+  timeout, protocol bounds for new fields, simulated 2/3/4-player
+  duels, and host-authoritative cone/gun/team/timer integration).
+- Not phone-tested. Honest limits: heading is gyro/drag-relative to
+  the calibration tap (no compass/ARCore), so drift or a sloppy
+  calibration skews the cone — recalibrate or Skip for centred aim.
+  Relative bearings assume players stand around a circle facing the
+  centre. 2v2 is automatic at 4 players (no FFA choice at 4 yet).
+
+---
+
 # Tabletop Siege v4 — Animated Lobby + App Icon (Dec 22, 2026)
 
 User ask: lobby page was not liked — make it cool, animated, good-looking
