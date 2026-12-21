@@ -1,7 +1,9 @@
 import 'balance.dart';
 import 'dart:math';
 import 'aim_math.dart';
+import 'cover.dart';
 import 'enemy.dart';
+import 'model_geometry.dart';
 import 'wave_manager.dart';
 
 /// Retains fractional ticks. Backlog is drained in bounded batches.
@@ -60,7 +62,8 @@ class Simulation extends Arena {
       {required int seed,
       this.practice = false,
       this.squad = false,
-      this.activePlayers = 2})
+      this.activePlayers = 2,
+      this.cover})
       : random = Random(seed) {
     waves = WaveManager(random: random);
     if (squad) _startWave();
@@ -68,6 +71,7 @@ class Simulation extends Arena {
   final Random random;
   late final WaveManager waves;
   final bool practice, squad;
+  final CoverManager? cover;
   int activePlayers;
   final stats = List.generate(4, (_) => Stats());
   final markReady = List.filled(4, 0);
@@ -269,11 +273,26 @@ class Simulation extends Arena {
     ended = hp == 0 || waves.allWavesCleared;
   }
 
-  void fire(double yaw, double pitch) {
+  void fire(double yaw, double pitch, {int damage = 1}) {
     if (ended) return;
     final e = choose(enemies, yaw, pitch);
     if (e == null) return;
-    final reward = e.applyHit();
+    if (cover != null) {
+      final ray = centerRay(yaw, pitch);
+      final targetHit = firstModelHit(
+        ray,
+        [(e.id, e.modelName, enemyOrigin(e.angle, e.pitch, e.progress))],
+      );
+      if (targetHit != null && cover!.isBlocked(ray, targetHit.$2)) {
+        effect?.call('armor', 0, e);
+        return;
+      }
+    }
+    var reward = 0;
+    for (int i = 0; i < damage && e.active; i++) {
+      reward = e.applyHit();
+      if (reward > 0) break;
+    }
     effect?.call(reward > 0 ? 'kill' : 'hit', 0, e);
     if (reward == 0) return;
     kills++;

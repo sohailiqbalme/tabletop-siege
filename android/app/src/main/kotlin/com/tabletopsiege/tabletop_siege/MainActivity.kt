@@ -1,7 +1,12 @@
 package com.tabletopsiege.tabletop_siege
 
+import android.app.ActivityManager
 import android.content.Context
+import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorManager
 import android.net.wifi.WifiManager
+import android.os.Build
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -59,9 +64,49 @@ class MainActivity : FlutterActivity() {
                             result.success(false)
                         }
                     }
+                    "deviceInfo" -> result.success(readDeviceInfo())
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun readDeviceInfo(): Map<String, Any> {
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val memInfo = ActivityManager.MemoryInfo()
+        am?.getMemoryInfo(memInfo)
+        val totalRamMb = (memInfo.totalMem / (1024L * 1024L)).toInt()
+        val availRamMb = (memInfo.availMem / (1024L * 1024L)).toInt()
+        val lowRam = am?.isLowRamDevice ?: false
+        val glesVersion = am?.deviceConfigurationInfo?.glEsVersion ?: "unknown"
+
+        val sm = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        val pm = packageManager
+
+        val arCoreInstalled = try {
+            pm.getPackageInfo("com.google.ar.core", 0)
+            true
+        } catch (_: PackageManager.NameNotFoundException) {
+            false
+        } catch (_: Exception) {
+            false
+        }
+
+        return mapOf(
+            "manufacturer" to Build.MANUFACTURER,
+            "model" to Build.MODEL,
+            "sdkInt" to Build.VERSION.SDK_INT,
+            "cpuCores" to Runtime.getRuntime().availableProcessors(),
+            "totalRamMb" to totalRamMb,
+            "availRamMb" to availRamMb,
+            "lowRamDevice" to lowRam,
+            "glesVersion" to glesVersion,
+            "hasBackCamera" to pm.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY),
+            "hasGyroscope" to (sm?.getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null),
+            "hasAccelerometer" to (sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) != null),
+            "hasMagnetometer" to (sm?.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD) != null),
+            "hasMicrophone" to pm.hasSystemFeature(PackageManager.FEATURE_MICROPHONE),
+            "arCoreInstalled" to arCoreInstalled,
+        )
     }
 
     override fun onDestroy() {

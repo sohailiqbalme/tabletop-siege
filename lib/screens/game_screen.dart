@@ -7,6 +7,7 @@ import 'package:camera/camera.dart';
 import 'package:flame/game.dart';
 import 'package:material_ui/material_ui.dart' hide Simulation;
 import 'package:permission_handler/permission_handler.dart';
+import '../game/cover.dart';
 import '../game/enemy.dart';
 import '../game/siege_game.dart';
 import '../game/simulation.dart';
@@ -14,6 +15,8 @@ import '../services/aim_service.dart';
 import '../services/camera_service.dart';
 import '../services/clap_service.dart';
 import '../services/settings.dart';
+import '../services/tracking_manager.dart';
+import 'diagnostics_screen.dart';
 
 class GameScreen extends StatefulWidget {
   const GameScreen(
@@ -34,10 +37,13 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   final profile = kProfileMode ? CombatProfile() : null;
   final camera = CameraService();
   final clap = ClapService();
+  final tracking = TrackingManager();
   final timer = Stopwatch()..start();
   late final clock = FixedClock(() => timer.elapsedMicroseconds);
-  late final local =
-      Simulation(seed: Random().nextInt(1 << 30), practice: widget.practice);
+  late final local = Simulation(
+      seed: Random().nextInt(1 << 30),
+      practice: widget.practice,
+      cover: prefs.coverEnabled ? const CoverManager() : null);
   late final world = widget.match?.view ?? local;
   late final aim = widget.aim ??
       AimService(sensitivity: prefs.sensitivity, invert: prefs.invert);
@@ -77,11 +83,14 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
 
   void _changed() {
     if (aim.mode == AimMode.drag && prefs.mode != AimMode.drag) {
+      tracking.onReferenceMissing(2.5);
       prefs.mode = AimMode.drag;
       prefs.save();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _cue('Gyro unavailable • Touch enabled');
       });
+    } else {
+      tracking.reset();
     }
   }
 
@@ -95,8 +104,67 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
 
   void _center() {
     aim.recenter();
+    tracking.reset();
     if (!centered) setState(() => centered = true);
     _cue('Centered');
+  }
+
+  Future<void> _openPauseMenu() async {
+    if (finished) return;
+    _cancel();
+    inactive = true;
+    camera.pause();
+    aim.pause();
+    game.pauseEngine();
+    final action = await showDialog<String>(
+      context: context,
+      barrierDismissible: true,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Paused • Safety Check'),
+        content: const Text(
+          'Take a moment to check your surroundings before continuing.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'diagnostics'),
+            child: const Text('Diagnostics'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'recenter'),
+            child: const Text('Recenter'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'quit'),
+            child: const Text('Quit'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, 'resume'),
+            child: const Text('Resume'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (action == 'quit') {
+      finished = true;
+      Navigator.pop(context);
+      return;
+    }
+    if (action == 'diagnostics') {
+      await Navigator.push(
+        context,
+        MaterialPageRoute<void>(builder: (_) => const DiagnosticsScreen()),
+      );
+      if (!mounted) return;
+    }
+    if (action == 'recenter') {
+      _center();
+    }
+    inactive = false;
+    clock.reset();
+    if (!prefs.arena) camera.resume();
+    aim.resume();
+    game.resumeEngine();
   }
 
   void _pump() {
@@ -190,7 +258,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
         (widget.match?.paused ?? false)) {
       return;
     }
-    nextFire = timer.elapsedMilliseconds + 334;
+    nextFire = timer.elapsedMilliseconds + prefs.blaster.cooldownMs;
     game.muzzle();
     if (!live) {
       if (!centered) {
@@ -214,7 +282,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
     if (widget.match != null) {
       widget.match!.fire(aim.myAngle, aim.pitch);
     } else {
-      local.fire(aim.myAngle, aim.pitch);
+      local.fire(aim.myAngle, aim.pitch, damage: prefs.blaster.damage);
     }
   }
 
@@ -272,6 +340,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
     }
     camera.dispose();
     clap.dispose();
+    tracking.dispose();
     game.closeSounds();
     hud.dispose();
     held.dispose();
@@ -377,8 +446,52 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
                           child: Text(hint.isNotEmpty
                               ? hint
                               : status == CameraStatus.ready
-                                  ? ' LIVE CAMERA '
-                                  : ' GRID ARENA ')))))),
+                                  ? ' LIVE CAMERA • ${prefs.blaster.label.toUpperCase()} '
+                                  : ' GRID ARENA • ${prefs.blaster.label.toUpperCase()} ')))))),
+      if (widget.match == null)
+        SafeArea(
+          child: Align(
+            alignment: const Alignment(0.96, -0.78),
+            child: IconButton.filledTonal(
+              onPressed: _openPauseMenu,
+              icon: const Icon(Icons.pause, size: 20),
+              tooltip: 'Pause & safety check',
+            ),
+          ),
+        ),
+      SafeArea(
+        child: Align(
+          alignment: const Alignment(-0.96, -0.78),
+          child: ValueListenableBuilder<TrackingState>(
+            valueListenable: tracking.stateNotifier,
+            builder: (_, tState, child) => tState == TrackingState.tracking
+                ? const SizedBox.shrink()
+                : Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: const Color(0xE00B1220),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: tState == TrackingState.lost
+                            ? Colors.redAccent
+                            : Colors.amber,
+                      ),
+                    ),
+                    child: Text(
+                      tState.label,
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                        color: tState == TrackingState.lost
+                            ? Colors.redAccent
+                            : Colors.amber,
+                      ),
+                    ),
+                  ),
+          ),
+        ),
+      ),
     ]));
   }
 }

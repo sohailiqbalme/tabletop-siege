@@ -8,6 +8,7 @@ import 'package:flame_audio/flame_audio.dart';
 import 'package:flutter/foundation.dart';
 
 import '../services/aim_service.dart';
+import 'cover.dart';
 import 'enemy.dart';
 import 'ship_renderer.dart';
 import 'simulation.dart';
@@ -203,6 +204,7 @@ class SiegeGame extends FlameGame {
   Sprite? _explosionSprite;
 
   final ShipRenderer _shipRenderer = ShipRenderer();
+  static const CoverManager _coverManager = CoverManager();
   final _pools = <String, AudioPool>{};
   AudioPlayer? _enginePlayer;
   bool _enginePlaying = false;
@@ -412,6 +414,26 @@ class SiegeGame extends FlameGame {
         }
       }
     }
+    // 2.5. Draw registered physical cover barriers when enabled (Level 2 occlusion).
+    if (Settings.current.coverEnabled) {
+      for (final obstacle in _coverManager.obstacles) {
+        final double diff = normalizeAngleDiff(obstacle.yawDegrees, myAngle);
+        final double cx = projectAngleToScreenX(diff, w);
+        final double cy =
+            projectY(obstacle.pitchDegrees - aimService.pitch, w, h);
+        if (!cx.isFinite || !cy.isFinite) continue;
+        final double scale = focal(w) / (10.0 - 7.0 * obstacle.progress);
+        final double bw = obstacle.width * scale;
+        final double bh = obstacle.height * scale;
+        final Rect r = Rect.fromCenter(
+            center: Offset(cx, cy), width: bw, height: bh);
+        canvas.drawRect(r, _shieldTintPaint);
+        _lockPaint.color = const Color(0xAA38BDF8);
+        canvas.drawRect(r, _lockPaint);
+      }
+      _lockPaint.color = const Color(0xEEFF5252);
+    }
+
     // 3. Draw 3D starships (exact model geometry matching raycast hitboxes) and edge indicators.
     final locked = choose(_enemyPool, myAngle, aimService.pitch);
     for (int k = 0; k < activeLen; k++) {
@@ -502,7 +524,9 @@ class SiegeGame extends FlameGame {
       );
     }
     if (locked != null) {
+      _lockPaint.color = Color(Settings.current.blaster.colorArgb);
       canvas.drawCircle(Offset(cx, cy), reticleSize * 0.44, _lockPaint);
+      _lockPaint.color = const Color(0xEEFF5252);
     }
     final Sprite? ch = _crosshairSprite;
     if (ch != null) {

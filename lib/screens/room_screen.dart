@@ -8,11 +8,13 @@ import '../network/meter.dart';
 import '../network/protocol.dart';
 import '../services/aim_service.dart';
 import '../services/settings.dart';
+import 'diagnostics_screen.dart';
 import 'game_screen.dart';
 
 class RoomScreen extends StatefulWidget {
-  const RoomScreen({super.key, required this.create});
+  const RoomScreen({super.key, required this.create, this.duel = false});
   final bool create;
+  final bool duel;
   @override
   State<RoomScreen> createState() => _RoomScreenState();
 }
@@ -378,6 +380,20 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
         ),
       const Text('2–4 players • Play together on Wi-Fi (2 players minimum)',
           style: TextStyle(color: Color(0xFFCBD5E1))),
+      if (widget.duel)
+        const Padding(
+          padding: EdgeInsets.only(top: 4),
+          child: Text('1v1 DUEL MODE • Ready up both phones to launch!',
+              style: TextStyle(
+                  color: Color(0xFFFACC15),
+                  fontWeight: FontWeight.w700,
+                  fontSize: 12)),
+        ),
+      Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: Text('Loadout: ${prefs.blaster.label} (${prefs.blaster.role})',
+            style: const TextStyle(color: Color(0xFF7DD3FC), fontSize: 12)),
+      ),
       if (discovery.issue.isNotEmpty) Text(discovery.issue),
       const SizedBox(height: 6),
       for (final p in c.roster)
@@ -396,7 +412,8 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                   Colors.lightBlueAccent,
                   Colors.pinkAccent
                 ][p['id'] as int]),
-            title: Text(p['name'] as String),
+            title: Text(
+                "${p['name']}  •  ${(p['id'] as int).isEven ? 'ALPHA' : 'BRAVO'}"),
             subtitle: Text(
                 "${AimMode.values[p['mode'] as int].label} · ${p['online'] == false ? 'Reconnecting' : p['ready'] == true ? 'READY' : 'Not ready'}")),
       if (!c.locked) ...[
@@ -553,10 +570,21 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     return Scaffold(
         appBar: AppBar(
             title: Text(c?.joined == true
-                ? 'Squad Defense'
+                ? (widget.duel ? '1v1 Duel' : 'Squad Defense')
                 : widget.create
-                    ? 'Create room'
-                    : 'Join room')),
+                    ? (widget.duel ? 'Host 1v1 Duel' : 'Create room')
+                    : 'Join room'),
+            actions: [
+              IconButton(
+                onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(
+                      builder: (_) => const DiagnosticsScreen()),
+                ),
+                icon: const Icon(Icons.memory),
+                tooltip: 'Device & Wi-Fi diagnostics',
+              ),
+            ]),
         body: SafeArea(
             child: ListView(padding: const EdgeInsets.all(18), children: [
           if (c == null || !c.joined)

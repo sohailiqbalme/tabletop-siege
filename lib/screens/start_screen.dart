@@ -1,119 +1,284 @@
 import 'package:material_ui/material_ui.dart';
-import 'settings_screen.dart';
+import '../game/blaster.dart';
+import '../services/device_capability.dart';
+import '../services/settings.dart';
+import 'diagnostics_screen.dart';
+import 'game_screen.dart';
 import 'room_screen.dart';
+import 'settings_screen.dart';
 
-class StartScreen extends StatelessWidget {
+class StartScreen extends StatefulWidget {
   const StartScreen(
       {super.key, this.onPlay, this.controlModeLabel = 'GYRO OR TOUCH'});
   final VoidCallback? onPlay;
   final String controlModeLabel;
+
+  @override
+  State<StartScreen> createState() => _StartScreenState();
+}
+
+class _StartScreenState extends State<StartScreen> {
+  QualityProfile? _profile;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadProfile();
+  }
+
+  Future<void> _loadProfile() async {
+    final caps = await DeviceCapabilityManager.instance.probe();
+    if (!mounted) return;
+    setState(() => _profile = caps.recommendedProfile);
+  }
+
   @override
   Widget build(BuildContext context) {
-    void room(bool create) => Navigator.push(context,
-        MaterialPageRoute<void>(builder: (_) => RoomScreen(create: create)));
+    void openRoom(bool create, {bool duel = false}) => Navigator.push(
+          context,
+          MaterialPageRoute<void>(
+            builder: (_) => RoomScreen(create: create, duel: duel),
+          ),
+        );
+
+    final prefs = Settings.current;
+
     return Scaffold(
-        body: CustomPaint(
-            painter: const _TacticalGridPainter(),
-            child: SafeArea(
-                child: Center(
-                    child: SingleChildScrollView(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 24, vertical: 16),
-                        child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 400),
-                            child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  const Text('TABLETOP SIEGE',
-                                      textAlign: TextAlign.center,
-                                      style: TextStyle(
-                                          fontSize: 30,
-                                          fontWeight: FontWeight.w900,
-                                          letterSpacing: 1.7)),
-                                  Text(controlModeLabel,
-                                      textAlign: TextAlign.center,
-                                      style: const TextStyle(
-                                          letterSpacing: 2,
-                                          color: Color(0xff34ffa0))),
-                                  SizedBox(
-                                      height: 160,
-                                      child: Stack(children: [
-                                        Positioned.fill(
-                                            child: DecoratedBox(
-                                                decoration: BoxDecoration(
-                                                    gradient:
-                                                        const LinearGradient(
-                                                            begin: Alignment
-                                                                .topCenter,
-                                                            end: Alignment
-                                                                .bottomCenter,
-                                                            colors: [
-                                                          Color(0x000b1220),
-                                                          Color(0xaa234659)
-                                                        ]),
-                                                    border:
-                                                        Border.all(
-                                                            color: const Color(
-                                                                0x334beaff),
-                                                            width: 3),
-                                                    borderRadius:
-                                                        BorderRadius.circular(
-                                                            18)))),
-                                        Align(
-                                            alignment: const Alignment(-.68, 1),
-                                            child: Image.asset(
-                                                'assets/images/tank.png',
-                                                height: 130)),
-                                        Align(
-                                            alignment:
-                                                const Alignment(.63, -.8),
-                                            child: Image.asset(
-                                                'assets/images/drone.png',
-                                                height: 94)),
-                                      ])),
-                                  const SizedBox(height: 14),
-                                  const Text(
-                                      'Quick solo • Defend your base through 3 waves',
-                                      textAlign: TextAlign.center),
-                                  const SizedBox(height: 8),
-                                  FilledButton(
-                                      style: FilledButton.styleFrom(
-                                          backgroundColor:
-                                              const Color(0xff34ffa0),
-                                          foregroundColor:
-                                              const Color(0xff07131a),
-                                          minimumSize: const Size(48, 58)),
-                                      onPressed: onPlay ??
-                                          () => Navigator.pushNamed(
-                                              context, '/game'),
-                                      child: const Text('PLAY',
-                                          style: TextStyle(
-                                              fontSize: 20,
-                                              fontWeight: FontWeight.w900,
-                                              letterSpacing: 2))),
-                                  const SizedBox(height: 14),
-                                  const Text('SQUAD DEFENSE   /   LOCAL WI-FI',
-                                      textAlign: TextAlign.center,
-                                      style: TextStyle(
-                                          letterSpacing: 1.4,
-                                          color: Color(0xffadd3ef))),
-                                  OutlinedButton.icon(
-                                      onPressed: () => room(true),
-                                      icon: const Icon(Icons.wifi_tethering),
-                                      label: const Text('Create room')),
-                                  OutlinedButton.icon(
-                                      onPressed: () => room(false),
-                                      icon: const Icon(Icons.radar),
-                                      label: const Text('Join room')),
-                                  TextButton.icon(
-                                      onPressed: () => Navigator.push(
-                                          context,
-                                          MaterialPageRoute<void>(
-                                              builder: (_) =>
-                                                  const SettingsScreen())),
-                                      icon: const Icon(Icons.tune),
-                                      label: const Text('Settings & practice'))
-                                ])))))));
+      body: CustomPaint(
+        painter: const _TacticalGridPainter(),
+        child: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 420),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Text(
+                          widget.controlModeLabel,
+                          style: const TextStyle(
+                            letterSpacing: 1.6,
+                            fontSize: 12,
+                            color: Color(0xff34ffa0),
+                          ),
+                        ),
+                        if (_profile != null) ...[
+                          const SizedBox(width: 8),
+                          GestureDetector(
+                            onTap: () => Navigator.push(
+                              context,
+                              MaterialPageRoute<void>(
+                                  builder: (_) => const DiagnosticsScreen()),
+                            ),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF142238),
+                                borderRadius: BorderRadius.circular(10),
+                                border:
+                                    Border.all(color: const Color(0xFF38BDF8)),
+                              ),
+                              child: Text(
+                                '${_profile!.label} MODE',
+                                style: const TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w800,
+                                  color: Color(0xFF7DD3FC),
+                                  letterSpacing: 0.8,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'TABLETOP SIEGE',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 30,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 1.7,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      height: 148,
+                      child: Stack(
+                        children: [
+                          Positioned.fill(
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                gradient: const LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: [
+                                    Color(0x000b1220),
+                                    Color(0xaa234659),
+                                  ],
+                                ),
+                                border: Border.all(
+                                  color: const Color(0x334beaff),
+                                  width: 2.5,
+                                ),
+                                borderRadius: BorderRadius.circular(18),
+                              ),
+                            ),
+                          ),
+                          Align(
+                            alignment: const Alignment(-.68, 0.85),
+                            child: Image.asset('assets/images/tank.png',
+                                height: 122),
+                          ),
+                          Align(
+                            alignment: const Alignment(.63, -.75),
+                            child: Image.asset('assets/images/drone.png',
+                                height: 92),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 6,
+                      children: [
+                        for (final b in BlasterType.values)
+                          ChoiceChip(
+                            label: Text(
+                              b.label,
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                            selected: prefs.blaster == b,
+                            onSelected: (_) {
+                              setState(() => prefs.blaster = b);
+                              prefs.save();
+                            },
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xff34ffa0),
+                        foregroundColor: const Color(0xff07131a),
+                        minimumSize: const Size(48, 56),
+                      ),
+                      onPressed: widget.onPlay ??
+                          () => Navigator.pushNamed(context, '/game'),
+                      child: const Text(
+                        'PLAY',
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 2,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'OFFLINE LAN MULTIPLAYER  •  2–4 PLAYERS',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 12,
+                        letterSpacing: 1.2,
+                        color: Color(0xffadd3ef),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () => openRoom(true, duel: true),
+                            icon: const Icon(Icons.flash_on, size: 18),
+                            label: const Text('1v1 Duel'),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () => openRoom(true),
+                            icon: const Icon(Icons.wifi_tethering, size: 18),
+                            label: const Text('Create room'),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () => openRoom(false),
+                            icon: const Icon(Icons.radar, size: 18),
+                            label: const Text('Join room'),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () => Navigator.push(
+                              context,
+                              MaterialPageRoute<void>(
+                                builder: (_) =>
+                                    const GameScreen(practice: true),
+                              ),
+                            ),
+                            icon: const Icon(Icons.timer, size: 18),
+                            label: const Text('Training'),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        TextButton.icon(
+                          onPressed: () => Navigator.push(
+                            context,
+                            MaterialPageRoute<void>(
+                              builder: (_) => const DiagnosticsScreen(),
+                            ),
+                          ),
+                          icon: const Icon(Icons.memory, size: 16),
+                          label: const Text('Diagnostics'),
+                        ),
+                        TextButton.icon(
+                          onPressed: () => Navigator.push(
+                            context,
+                            MaterialPageRoute<void>(
+                              builder: (_) => const SettingsScreen(),
+                            ),
+                          ),
+                          icon: const Icon(Icons.tune, size: 16),
+                          label: const Text('Settings'),
+                        ),
+                      ],
+                    ),
+                    const Text(
+                      'Play in a clear, safe area • Do not run while looking through the camera.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 10,
+                        color: Color(0xFF64748B),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 

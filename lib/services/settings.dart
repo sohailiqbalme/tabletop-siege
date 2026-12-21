@@ -1,17 +1,20 @@
 import 'package:flutter/services.dart';
+import '../game/blaster.dart';
 import 'aim_service.dart';
 
 class Settings {
   static const channel = MethodChannel('siege/local');
   static final current = Settings();
   AimMode mode = AimMode.auto;
+  BlasterType blaster = BlasterType.m416Pulse;
   bool sound = true,
       low = true,
       mirror = false,
       invert = false,
       clap = false,
       haptic = false,
-      arena = false;
+      arena = false,
+      coverEnabled = false;
   double sensitivity = 1;
 
   Future<void> load() async {
@@ -27,6 +30,15 @@ class Settings {
           }
         }
       }
+      final blasterName = m['blaster'];
+      if (blasterName is String) {
+        for (final value in BlasterType.values) {
+          if (value.name == blasterName) {
+            blaster = value;
+            break;
+          }
+        }
+      }
       if (m['arena'] is bool) arena = m['arena'] as bool;
       if (m['sound'] is bool) sound = m['sound'] as bool;
       if (m['low'] is bool) low = m['low'] as bool;
@@ -34,6 +46,7 @@ class Settings {
       if (m['invert'] is bool) invert = m['invert'] as bool;
       if (m['clap'] is bool) clap = m['clap'] as bool;
       if (m['haptic'] is bool) haptic = m['haptic'] as bool;
+      if (m['coverEnabled'] is bool) coverEnabled = m['coverEnabled'] as bool;
       final sens = m['sensitivity'];
       if (sens is num && sens.isFinite) {
         sensitivity = sens.toDouble().clamp(.5, 2.0);
@@ -47,6 +60,7 @@ class Settings {
     try {
       await channel.invokeMethod<void>('save', {
         'mode': mode.name,
+        'blaster': blaster.name,
         'arena': arena,
         'sound': sound,
         'low': low,
@@ -54,6 +68,7 @@ class Settings {
         'invert': invert,
         'clap': clap,
         'haptic': haptic,
+        'coverEnabled': coverEnabled,
         'sensitivity': sensitivity
       });
     } on Object {
