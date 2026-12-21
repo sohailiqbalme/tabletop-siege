@@ -172,10 +172,41 @@ class Client implements MatchPort {
   }
 
   int _duelSeq = 0;
-  void duelHit(int targetId, {required bool headshot}) {
+
+  /// Claims a duel hit. Heading/calibration/blaster ride along so the host
+  /// can apply the heading cone and gun damage authoritatively; omitting
+  /// heading keeps the v5 centred-aim fallback.
+  void duelHit(int targetId,
+      {required bool headshot,
+      double? headingDeg,
+      bool calibrated = false,
+      int blasterIndex = 0,
+      double? distanceMeters,
+      bool aimHeld = false,
+      bool markerLock = false}) {
     if (!started || duelMode == false) return;
-    send('DUEL_HIT',
-        {'targetId': targetId, 'headshot': headshot, 'shotSeq': ++_duelSeq});
+    send('DUEL_HIT', {
+      'targetId': targetId,
+      'headshot': headshot,
+      'shotSeq': ++_duelSeq,
+      if (headingDeg != null && headingDeg.isFinite)
+        'heading': headingDeg.clamp(-180.0, 180.0),
+      'calibrated': calibrated,
+      'blaster': blasterIndex.clamp(0, 3),
+      if (distanceMeters != null && distanceMeters > 0)
+        'distCm': (distanceMeters * 100).round().clamp(1, 2000),
+      'aimHeld': aimHeld,
+      'markerLock': markerLock,
+    });
+  }
+
+  /// Broadcasts current aim heading (~4/s from the arena screen).
+  void sendHeading(double headingDeg, {required bool calibrated}) {
+    if (!started || duelMode == false || !headingDeg.isFinite) return;
+    send('HEADING', {
+      'heading': headingDeg.clamp(-180.0, 180.0),
+      'calibrated': calibrated,
+    });
   }
 
   void ready(bool calibrated, bool ready) => send(
@@ -267,7 +298,10 @@ class Client implements MatchPort {
           current = Arena();
         }
         duelMode = m['duel'] == true;
-        if (mid == 0) duel = null;
+        if (mid == 0) {
+          duel = null;
+          duelCountdown = 0;
+        }
         roster = (m['players'] as List<dynamic>).cast<Message>();
         countdown = m['countdown'] as int;
         locked = m['locked'] as bool;

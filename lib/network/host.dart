@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
+import '../game/blaster.dart';
 import '../game/duel.dart';
+import '../game/heading_targeting.dart';
 import '../game/referee.dart';
 import '../game/simulation.dart';
 import 'protocol.dart';
@@ -22,7 +24,9 @@ class Player {
         'mode': mode,
         'ready': ready,
         'calibrated': calibrated,
-        'online': online
+        'online': online,
+        // Lobby team by slot parity: even ALPHA, odd BRAVO (2v2 at 4).
+        'team': id % 2
       };
 }
 
@@ -66,7 +70,13 @@ class Host {
   final bool duelMode;
   DuelMatch? duelMatch;
   int _duelNextAt = 0, _duelCountdownSent = -1;
+  int _duelRoundStartMs = 0, _duelTimeSent = -1;
+  int _duelBeatAt = 0, _pausedAt = 0;
   final Map<int, int> _lastDuelHitAt = {};
+
+  /// Latest broadcast heading per player: id -> (headingDeg, calibrated, atMs).
+  final Map<int, (double, bool, int)> _headings = {};
+  final Map<int, int> _lastHeadingAt = {};
   Simulation? get world => ref?.world;
   int match = 0, _serial = 0, _nextBeat = 0, _start = 0, seed = 0;
   bool closed = false, paused = false, locked = false, running = false;
@@ -77,8 +87,13 @@ class Host {
   int get duelCountdown => _duelNextAt == 0
       ? 0
       : max(0, ((_duelNextAt - time()) / 1000).ceil());
-  Message duelSnapshot() =>
-      packet('DUEL_STATE', duelMatch!.toMessageFields(duelCountdown));
+  Message duelSnapshot() {
+    final d = duelMatch!;
+    if (d.phase == DuelPhase.fighting && _duelRoundStartMs > 0) {
+      d.timeLeftSec = roundTimeLeftSec(_duelRoundStartMs, time());
+    }
+    return packet('DUEL_STATE', d.toMessageFields(duelCountdown));
+  }
   Message packet(String type, [Message? fields]) => {
         'v': version,
         'roomId': room,
@@ -233,6 +248,9 @@ class Host {
         wire.close();
         if (locked) {
           p.away = time() - 15000;
+          // Explicit leave mid-duel: forfeit now so the round can end
+          // instead of everyone shooting a ghost until the timer.
+          if (duelMode) _forfeit(p.id);
         } else {
           players.remove(p.id);
         }
@@ -243,6 +261,19 @@ class Host {
     }, leave);
     links[wire] = time();
     wire.send(packet('HELLO'));
+  }
+
+  /// Eliminates a departed duel player and broadcasts the result,
+  /// scheduling the next round / ending the match exactly like a kill.
+  void _forfeit(int playerId) {
+    final d = duelMatch;
+    if (d == null || !d.forfeit(playerId)) return;
+    if (d.phase == DuelPhase.roundOver) {
+      _duelNextAt = time() + 4000;
+      _duelCountdownSent = duelCountdown;
+    }
+    if (d.phase == DuelPhase.matchOver) running = false;
+    all(duelSnapshot());
   }
 
   void input(int id, Message m) {
@@ -264,19 +295,81 @@ class Host {
       return;
     }
     if (duelMode) {
-      if (m['type'] != 'DUEL_HIT' ||
-          !running ||
-          paused ||
-          _start != 0 ||
-          duelMatch == null) {
+      if (!running || paused || _start != 0 || duelMatch == null) return;
+      final nowMs = time();
+      if (m['type'] == 'HEADING') {
+        // Broadcast heading, rate-limited to ~5/s per player.
+        if (nowMs - (_lastHeadingAt[id] ?? -1000) < 180) return;
+        _lastHeadingAt[id] = nowMs;
+        _headings[id] = (
+          (m['heading'] as num).toDouble(),
+          m['calibrated'] as bool,
+          nowMs
+        );
         return;
       }
-      final nowMs = time();
-      if (nowMs - (_lastDuelHitAt[id] ?? -1000) < 120) return;
-      final result = duelMatch!.applyHit(id, m['targetId'] as int,
-          headshot: m['headshot'] as bool);
-      if (!result.accepted) return;
+      if (m['type'] != 'DUEL_HIT') return;
+      if (nowMs - (_lastDuelHitAt[id] ?? -1000) < 90) return;
       _lastDuelHitAt[id] = nowMs;
+      final targetId = m['targetId'] as int;
+      // Reject impossible shots up front: without this a dead/self/
+      // friendly-fire claim aimed away would still record a MISS event
+      // and spam every phone's kill feed.
+      final shooterP = duelMatch!.player(id);
+      final targetP = duelMatch!.player(targetId);
+      if (shooterP == null ||
+          targetP == null ||
+          targetId == id ||
+          !shooterP.alive ||
+          !targetP.alive ||
+          (duelMatch!.teamMode &&
+              shooterP.team >= 0 &&
+              shooterP.team == targetP.team)) {
+        return;
+      }
+      final headshot = m['headshot'] as bool;
+      final blaster = BlasterType
+          .values[(m['blaster'] as int? ?? 0).clamp(0, 3)];
+      // Host-authoritative heading cone: prefer the heading on the shot,
+      // else the last broadcast; stale/missing/uncalibrated falls back to
+      // the v5 centred-aim hit so the demo never does nothing.
+      final stored = _headings[id];
+      final shotHeading = (m['heading'] as num?)?.toDouble();
+      final heading = shotHeading ?? stored?.$1;
+      final calibrated =
+          (m['calibrated'] as bool?) ?? stored?.$2 ?? false;
+      final ageMs = shotHeading != null
+          ? 0
+          : (stored == null ? null : nowMs - stored.$3);
+      final ids = duelMatch!.players.keys.toList()..sort();
+      final bearing = relativeBearingDeg(
+          ids.indexOf(id), ids.indexOf(targetId), ids.length);
+      // A centred marker-tag lock is stronger evidence than heading, so
+      // it bypasses the cone; holding AIM steadies (+8 deg cone).
+      final verdict = m['markerLock'] == true
+          ? const HeadingShotResult(HeadingShotOutcome.coneHit)
+          : evaluateHeadingShot(
+              aimHeadingDeg: heading,
+              targetDirectionDeg: bearing,
+              coneDeg: defaultConeDeg +
+                  blaster.hitBonusDegrees +
+                  (m['aimHeld'] == true ? 8 : 0),
+              calibrated: calibrated,
+              sampleAgeMs: ageMs,
+            );
+      if (!verdict.isHit) {
+        duelMatch!.recordMiss(id, targetId);
+        all(duelSnapshot());
+        return;
+      }
+      final distCm = m['distCm'] as int?;
+      final result = duelMatch!.applyHit(id, targetId,
+          headshot: headshot,
+          damageOverride: blaster.duelDamageAt(
+              headshot: headshot,
+              distanceMeters: distCm == null ? null : distCm / 100),
+          shotHeadingDeg: heading?.round());
+      if (!result.accepted) return;
       if (duelMatch!.phase == DuelPhase.roundOver) {
         _duelNextAt = nowMs + 4000;
         _duelCountdownSent = duelCountdown;
@@ -328,10 +421,21 @@ class Host {
       'END', {...state(), 'reason': world!.hp > 0 ? 'Victory' : 'Defeat'});
   void begin() {
     if (duelMode) {
+      // 4 players = 2v2 (ALPHA even slots, BRAVO odd, friendly fire off);
+      // 2-3 players stay free-for-all.
+      final teamGame = players.length == 4;
       duelMatch = DuelMatch(
-          {for (final p in players.values) p.id: p.name});
+          {for (final p in players.values) p.id: p.name},
+          teams: teamGame
+              ? {for (final p in players.values) p.id: p.id % 2}
+              : null);
       _duelNextAt = 0;
+      _duelRoundStartMs = time();
+      _duelTimeSent = DuelMatch.roundLimitSec;
+      _headings.clear();
       _lastDuelHitAt.clear();
+      _lastHeadingAt.clear();
+      _duelBeatAt = time();
       running = true;
       all(startMessage);
       all(duelSnapshot());
@@ -416,24 +520,66 @@ class Host {
       if (_start != 0 || paused) lobby();
     }
     if (paused) return;
-    if (duelMode &&
-        duelMatch?.phase == DuelPhase.roundOver &&
-        _duelNextAt != 0) {
-      if (now >= _duelNextAt) {
-        _duelNextAt = 0;
-        duelMatch!.nextRound();
-        running = true;
+    if (duelMode && duelMatch != null && _start == 0) {
+      final d = duelMatch!;
+      // Reconnect window expired mid-duel: forfeit the departed player
+      // so the round is not held hostage by a ghost.
+      for (final p in players.values.toList()) {
+        if (p.id != 0 &&
+            p.away != null &&
+            now - p.away! >= 15000 &&
+            d.player(p.id)?.left == false) {
+          _forfeit(p.id);
+        }
+      }
+      // Heartbeat in EVERY phase. Without it the match-over podium sent
+      // nothing, guests saw 4 s of silence, dropped and reconnect-looped
+      // (flickering "Reconnecting…" over the results).
+      if (now - _duelBeatAt >= 1000) {
+        _duelBeatAt = now;
         all(duelSnapshot());
-      } else if (duelCountdown != _duelCountdownSent) {
-        _duelCountdownSent = duelCountdown;
-        all(duelSnapshot());
+      }
+      if (d.phase == DuelPhase.fighting && _duelRoundStartMs > 0) {
+        final left = roundTimeLeftSec(_duelRoundStartMs, now);
+        if (left <= 0) {
+          if (d.timeoutRound()) {
+            if (d.phase == DuelPhase.roundOver) {
+              _duelNextAt = now + 4000;
+              _duelCountdownSent = duelCountdown;
+            }
+            if (d.phase == DuelPhase.matchOver) running = false;
+            all(duelSnapshot());
+          }
+        } else if (left != _duelTimeSent) {
+          _duelTimeSent = left;
+          all(duelSnapshot());
+        }
+      }
+      if (d.phase == DuelPhase.roundOver && _duelNextAt != 0) {
+        if (now >= _duelNextAt) {
+          _duelNextAt = 0;
+          d.nextRound();
+          _duelRoundStartMs = now;
+          _duelTimeSent = DuelMatch.roundLimitSec;
+          running = d.phase != DuelPhase.matchOver;
+          // nextRound can decide immediately (everyone else left):
+          // schedule the following break instead of stalling.
+          if (d.phase == DuelPhase.roundOver) {
+            _duelNextAt = now + 4000;
+            _duelCountdownSent = duelCountdown;
+          }
+          all(duelSnapshot());
+        } else if (duelCountdown != _duelCountdownSent) {
+          _duelCountdownSent = duelCountdown;
+          all(duelSnapshot());
+        }
       }
     }
     if (_start != 0 && now >= _start) {
       _start = 0;
       clock.reset();
       lobby();
-      if (!running) begin();
+      if (!running && duelMatch?.phase != DuelPhase.matchOver) begin();
     }
     if (!running || _start != 0 || duelMode) return;
     clock.pump(() {
@@ -451,9 +597,23 @@ class Host {
 
   void pause(bool value) {
     if (!locked || paused == value || world?.ended == true) return;
+    // Podium is final: backgrounding the host there must not arm the
+    // resume countdown, which used to auto-restart a fresh match.
+    if (duelMode && duelMatch?.phase == DuelPhase.matchOver) return;
     if (value && running && !duelMode) {
       ref!.cancelPending();
       world!.effect?.call('pause', 0, null);
+    }
+    if (value) {
+      _pausedAt = time();
+    } else if (_pausedAt != 0) {
+      // Shift duel deadlines by the paused span + the 3 s resume
+      // countdown, so the round clock / next-round break do not burn
+      // (or instantly time out) while the host app was backgrounded.
+      final shift = time() - _pausedAt + 3000;
+      if (_duelRoundStartMs > 0) _duelRoundStartMs += shift;
+      if (_duelNextAt != 0) _duelNextAt += shift;
+      _pausedAt = 0;
     }
     paused = value;
     _start = value ? 0 : time() + 3000;
@@ -465,10 +625,16 @@ class Host {
       if (duelMatch?.phase != DuelPhase.matchOver) return;
       duelMatch = null;
       _duelNextAt = 0;
+      _headings.clear();
+      _lastDuelHitAt.clear();
+      _lastHeadingAt.clear();
       locked = false;
       running = false;
       match = 0;
-      players.removeWhere((i, p) => !p.online);
+      // Keep players inside their 15 s reconnect window: a guest in a
+      // brief Wi-Fi gap at podium time must not lose their slot.
+      players.removeWhere(
+          (i, p) => p.away != null && time() - p.away! >= 15000);
       for (final p in players.values) {
         p.ready = false;
         p.calibrated = false;
@@ -480,7 +646,8 @@ class Host {
     locked = false;
     match = 0;
     ref = null;
-    players.removeWhere((i, p) => !p.online);
+    players.removeWhere(
+        (i, p) => p.away != null && time() - p.away! >= 15000);
     for (final p in players.values) {
       p.ready = false;
       p.calibrated = false;

@@ -19,6 +19,11 @@ bool nameOk(Object? s) =>
     s.length <= 16 &&
     !RegExp(r'[\x00-\x1f]').hasMatch(s);
 bool angle(Object? n, int bound) => n is num && n.isFinite && n.abs() <= bound;
+bool _optAngle(Message m, String k, int bound) =>
+    m[k] == null || angle(m[k], bound);
+bool _optBool(Message m, String k) => m[k] == null || m[k] is bool;
+bool _optNumber(Message m, String k, [int max = 2147483647]) =>
+    m[k] == null || number(m[k], max);
 bool validGuest(Message m) => switch (m['type']) {
       'JOIN' => m['code'] is String &&
           RegExp(r'^\d{6}$').hasMatch(m['code'] as String) &&
@@ -40,7 +45,14 @@ bool validGuest(Message m) => switch (m['type']) {
       'SHIELD' => number(m['requestId']),
       'DUEL_HIT' => number(m['targetId'], 3) &&
           m['headshot'] is bool &&
-          number(m['shotSeq']),
+          number(m['shotSeq']) &&
+          _optAngle(m, 'heading', 180) &&
+          _optBool(m, 'calibrated') &&
+          _optNumber(m, 'blaster', 3) &&
+          _optNumber(m, 'distCm', 2000) &&
+          _optBool(m, 'aimHeld') &&
+          _optBool(m, 'markerLock'),
+      'HEADING' => angle(m['heading'], 180) && m['calibrated'] is bool,
       _ => false
     };
 List<int> encode(Message m) => utf8.encode('${jsonEncode(m)}\n');
@@ -165,7 +177,8 @@ bool _roster(Object? value) {
         !number(p['mode'], 3) ||
         p['ready'] is! bool ||
         p['online'] is! bool ||
-        p['calibrated'] is! bool) {
+        p['calibrated'] is! bool ||
+        !(p['team'] == null || number(p['team'], 1))) {
       return false;
     }
     final bit = 1 << (p['id'] as int);
@@ -253,6 +266,32 @@ bool _validDuelState(Message m) {
       !(number(m['matchWinner'], 3) || m['matchWinner'] == -1)) {
     return false;
   }
+  if (!_optNumber(m, 'timeLeftSec', 120) ||
+      !_optNumber(m, 'missSeq') ||
+      !(m['lastMissShooter'] == null ||
+          number(m['lastMissShooter'], 3) ||
+          m['lastMissShooter'] == -1) ||
+      !(m['lastMissTarget'] == null ||
+          number(m['lastMissTarget'], 3) ||
+          m['lastMissTarget'] == -1) ||
+      !(m['lastShotHeadingDeg'] == null ||
+          angle(m['lastShotHeadingDeg'], 180) ||
+          m['lastShotHeadingDeg'] == 999) ||
+      !(m['roundWinnerTeam'] == null ||
+          number(m['roundWinnerTeam'], 1) ||
+          m['roundWinnerTeam'] == -1) ||
+      !(m['matchWinnerTeam'] == null ||
+          number(m['matchWinnerTeam'], 1) ||
+          m['matchWinnerTeam'] == -1)) {
+    return false;
+  }
+  final tw = m['teamWins'];
+  if (tw != null &&
+      (tw is! List<dynamic> ||
+          tw.length != 2 ||
+          !tw.every((v) => number(v, 99)))) {
+    return false;
+  }
   final players = m['players'];
   if (players is! List<dynamic> ||
       players.length < 2 ||
@@ -262,12 +301,13 @@ bool _validDuelState(Message m) {
   var slots = 0;
   for (final row in players) {
     if (row is! List<dynamic> ||
-        row.length != 6 ||
+        (row.length != 6 && row.length != 7) ||
         !row.every(number) ||
         !number(row[0], 3) ||
         !number(row[1], 100) ||
         !number(row[2], 1) ||
-        !number(row[4], 99)) {
+        !number(row[4], 99) ||
+        (row.length == 7 && !number(row[6], 2))) {
       return false;
     }
     final bit = 1 << (row[0] as int);
