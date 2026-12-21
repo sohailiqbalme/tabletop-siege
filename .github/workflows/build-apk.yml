@@ -39,7 +39,15 @@ jobs:
             cp "$tmp_dir/app/android/gradlew.bat" android/gradlew.bat
             mkdir -p android/gradle/wrapper
             cp "$tmp_dir/app/android/gradle/wrapper/gradle-wrapper.jar" android/gradle/wrapper/gradle-wrapper.jar
+            cp "$tmp_dir/app/android/gradle/wrapper/gradle-wrapper.properties" android/gradle/wrapper/gradle-wrapper.properties
+            cp "$tmp_dir/app/android/settings.gradle.kts" android/settings.gradle.kts
             chmod +x android/gradlew
+            echo "=== Template gradle-wrapper.properties ==="
+            cat android/gradle/wrapper/gradle-wrapper.properties
+            echo "=== Template settings.gradle.kts ==="
+            cat android/settings.gradle.kts
+            echo "=== Template app/build.gradle.kts ==="
+            cat "$tmp_dir/app/android/app/build.gradle.kts"
             rm -rf "$tmp_dir"
           fi
 
