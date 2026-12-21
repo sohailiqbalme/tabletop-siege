@@ -34,3 +34,5 @@ flutter:
     - assets/audio/fire.wav
     - assets/audio/hit.wav
     - assets/audio/game_over.wav
+    - assets/models/siege.json
+    - assets/audio/siege/

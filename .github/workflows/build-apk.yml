@@ -1,8 +1,6 @@
 name: Build Tabletop Siege APK
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 jobs:
@@ -56,6 +54,7 @@ jobs:
         run: flutter test --coverage
 
       - name: Build release split APKs
+        if: false # Packaging is gated by android-apk.yml
         run: flutter build apk --release --split-per-abi
 
       - name: Report APK sizes

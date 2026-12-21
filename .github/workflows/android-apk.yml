@@ -1,0 +1,73 @@
+name: Siege Android test APKs
+on:
+  workflow_dispatch:
+    inputs:
+      package_apks:
+        description: 'Package after gameplay review and tests'
+        type: boolean
+        default: false
+      flutter_version:
+        description: 'Exact Flutter version used on Mac, or blank for stable'
+        required: false
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: siege-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ inputs.flutter_version }}
+          cache: false
+      - name: Verify checkout and run tests
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          flutter --version
+          flutter pub get --enforce-lockfile
+          flutter analyze
+          flutter test --reporter expanded
+      - name: Build and verify split APKs
+        if: inputs.package_apks
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" </dev/null
+          test -f "$ANDROID_HOME/ndk/28.2.13676358/source.properties"
+          test -f android/gradlew
+          chmod +x android/gradlew
+          test -z "$(git ls-files build/)" || { echo 'Remove tracked build outputs from Git before packaging'; exit 1; }
+          flutter build apk --release --split-per-abi
+          mkdir -p delivery
+          echo "$GITHUB_SHA" > delivery/commit.txt
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            apk="build/app/outputs/flutter-apk/app-$abi-release.apk"
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk"
+            n=$(stat -c%s "$apk")
+            echo "$abi $n bytes" | tee -a delivery/sizes.txt
+            if (( n >= 40000000 )); then echo "::error::APK over budget"; exit 1; fi
+            cp "$apk" "delivery/siege-${GITHUB_SHA:0:8}-$abi.apk"
+          done
+          cd delivery
+          sha256sum *.apk > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: inputs.package_apks
+        with:
+          name: siege-test-${{ github.sha }}
+          path: delivery/
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
