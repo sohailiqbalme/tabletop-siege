@@ -16,6 +16,24 @@ Portrait camera and touch defense for Android 7+ (API 24). **Classic solo** runs
 4. Triangles indicate scouts or flashing interceptors, squares indicate tanks and diamonds indicate the carrier. Follow the bearing strip and closest threat arrow. Hold Fire for up to three shots/s. Mark highlights the target for three seconds. A teammate hitting armor within two seconds breaks it for five points. Four hits from one player also work. During wave 3 break armor during the pulse warning to cancel the attack. Carrier armor returns in five seconds. Squad Shield blocks damage for four seconds once per match. Enemies still disappear on impact.
 5. The host can reopen the lobby with **Rematch**. Test aim and ready up again. Leave with Android Back or **Leave**. Guest slots are reserved for 15 seconds after a dropped connection. The host pauses on app switch and resumes with a countdown. There is no host migration.
 
+## Room Duel (2-4 players)
+
+1. All phones on the same Wi-Fi or the host's hotspot. Host taps
+   **Room Duel 2-4**, creates the room and shares the 6-digit code.
+   Up to 3 friends tap **Join room**, enter the code, host admits them.
+2. Every player wears or holds their marker tag on their body:
+   host = tag #0, joiners = #1, #2, #3 (join order). Print the tags
+   from the registration screen.
+3. Everyone taps READY in the lobby, host taps START MATCH. All phones
+   enter the duel arena with camera on.
+4. Aim the crosshair at an enemy player's tag/body and FIRE. Body hit
+   deals 10 damage, aiming above the tag centre (head zone) deals 25.
+   Hide behind cover to block shots. When you are hit your screen
+   flashes red at the edges, blurs and shakes, and your HP bar drops.
+5. Last player alive wins the round; after a short countdown the next
+   round starts with everyone back at 100 HP. First to 3 round wins
+   wins the match.
+
 ## Permissions and troubleshooting
 
 Camera is optional. Retry or open Android settings from calibration, or use the grid. The low-resolution preview has audio disabled. No frames are analyzed or recorded. Microphone denial leaves manual Shield available. Squad never starts clap detection. If motion samples stop, aim falls back to touch. Turning on Touch avoids sensor sampling entirely.

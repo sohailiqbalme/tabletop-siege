@@ -1,3 +1,44 @@
+# Tabletop Siege v3 — Room Duel (Dec 22, 2026)
+
+User correction: duel is a ROOM fight, not only Marker AR. All players
+enter a room (max 4), fight each other, last alive wins the round, then
+the next round starts. Damage must show on screen PUBG-style.
+
+## Room Duel FFA (new)
+- Home button renamed "Room Duel 2-4". Host creates a duel room and
+  shares the 6-digit code; up to 4 players join on the same Wi-Fi /
+  hotspot, ready up in the lobby, host taps START MATCH and everyone
+  enters the duel arena (not wave defense). Normal Create/Join room
+  squad defense is unchanged.
+- Each player wears/holds their marker tag: host #0, others #1, #2, #3
+  (tags 2 and 3 now registered in the vision service). Camera on,
+  crosshair centre, aim at an enemy player's tag/body and FIRE.
+  Body hit = 10 damage, head zone (crosshair above tag centre) = 25.
+  Name + HP bar render above each enemy tag; HUD lists every player's
+  HP / round wins / kills. Registered cover tags still block shots.
+- Network sync: new validated protocol messages DUEL_HIT (guest claim)
+  and DUEL_STATE (host broadcast). Host-authoritative: host applies
+  damage/rounds and broadcasts state to all phones (120 ms hit rate
+  limit per shooter). Room type travels in WELCOME/LOBBY/START so
+  joiners enter the duel arena automatically.
+- PUBG-style damage feedback on the victim's phone: red blood
+  vignette from screen edges, blur pulse, screen shake, heavy haptic,
+  hit sound, HP bar drops; persistent red vignette under 30 HP;
+  ELIMINATED banner + spectating; kill feed ("X eliminated Y").
+- Rounds: last player alive wins the round -> winner banner +
+  scoreboard -> 4 s countdown -> next round, everyone respawns at
+  100 HP. First to 3 round wins = match winner screen; host can send
+  everyone back to the lobby for a rematch.
+- New files: lib/screens/duel_arena_screen.dart, DuelMatch rules in
+  lib/game/duel.dart, test/duel_match_test.dart (6 tests: damage,
+  elimination, round win/reset, match win, wire round-trip, protocol
+  bounds).
+- Verification: flutter analyze clean; flutter test excluding
+  network_test.dart (known VM UDP timeout, passes in CI): 80 passed.
+- Honest limits: body targeting is the worn marker tag zone (no ML
+  body segmentation); 2-4 phone network play was not physically tested
+  here, only unit/protocol tests; no direction-of-damage indicator yet.
+
 # Tabletop Siege v2 — Changes (Dec 21, 2026 night)
 
 Frozen working backup was NOT modified. All work is in this v2 copy.
