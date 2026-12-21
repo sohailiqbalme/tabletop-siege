@@ -246,3 +246,19 @@ class DuelMatch {
     return d;
   }
 }
+
+/// Fallback target when no marker tag is detected (Light Wars-style):
+/// the opponent you last hit if still alive, otherwise the alive opponent
+/// with lowest HP. Null when no opponent is alive.
+int? pickFallbackTarget(DuelMatch duel, int myId, int lastTargetId) {
+  final alive = duel.players.values
+      .where((p) => p.id != myId && p.alive)
+      .toList()
+    ..sort((a, b) {
+      final aLast = a.id == lastTargetId ? 0 : 1;
+      final bLast = b.id == lastTargetId ? 0 : 1;
+      if (aLast != bLast) return aLast - bLast;
+      return a.hp.compareTo(b.hp);
+    });
+  return alive.isEmpty ? null : alive.first.id;
+}
