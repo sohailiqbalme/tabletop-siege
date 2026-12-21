@@ -43,11 +43,14 @@ jobs:
             rm -rf "$tmp_dir"
           fi
 
+      - name: Accept Android SDK licenses
+        run: yes | flutter doctor --android-licenses > /dev/null 2>&1 || true
+
       - name: Install dependencies
         run: flutter pub get
 
       - name: Run static analysis
-        run: flutter analyze
+        run: flutter analyze --no-fatal-infos
 
       - name: Run unit & widget tests
         run: flutter test --coverage

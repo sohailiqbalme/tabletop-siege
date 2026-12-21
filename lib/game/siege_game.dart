@@ -100,7 +100,7 @@ class _ExplosionSlot {
     active = true;
     this.x = x;
     this.y = y;
-    this.age = 0.0;
+    age = 0.0;
     this.duration = duration;
     this.baseSize = baseSize;
   }
