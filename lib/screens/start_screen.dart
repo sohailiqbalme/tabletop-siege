@@ -217,7 +217,7 @@ class _StartScreenState extends State<StartScreen> {
                         OutlinedButton.icon(
                           onPressed: () => openRoom(true, duel: true),
                           icon: const Icon(Icons.flash_on, size: 18),
-                          label: const Text('1v1 Duel'),
+                          label: const Text('Room Duel 2-4'),
                         ),
                         OutlinedButton.icon(
                           onPressed: () => openRoom(true),

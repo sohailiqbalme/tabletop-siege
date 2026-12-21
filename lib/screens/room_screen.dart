@@ -10,6 +10,7 @@ import '../services/aim_service.dart';
 import '../services/settings.dart';
 import 'arena_calibration_screen.dart';
 import 'diagnostics_screen.dart';
+import 'duel_arena_screen.dart';
 import 'game_screen.dart';
 import 'marker_ar_screen.dart';
 import 'registration_screen.dart';
@@ -177,7 +178,8 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     try {
       if (widget.create) {
         // Bind to all IPv4 interfaces so Wi-Fi & hotspot clients always reach the host.
-        await c.create(addr, _approve, bindAddress: InternetAddress.anyIPv4);
+        await c.create(addr, _approve,
+            bindAddress: InternetAddress.anyIPv4, duel: widget.duel);
         if (mounted) await discovery.start(refresh, host: c.host);
       } else {
         await c.join(addr, code.text.trim(), roomId: selected, port: port);
@@ -383,10 +385,10 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
         ),
       const Text('2–4 players • Play together on Wi-Fi (2 players minimum)',
           style: TextStyle(color: Color(0xFFCBD5E1))),
-      if (widget.duel)
+      if (widget.duel || c.duelMode)
         const Padding(
           padding: EdgeInsets.only(top: 4),
-          child: Text('1v1 DUEL MODE • Ready up both phones to launch!',
+          child: Text('ROOM DUEL: 2-4 players fight, last alive wins the round. Wear/hold your tag (host #0, others #1 #2 #3), ready up, host starts!',
               style: TextStyle(
                   color: Color(0xFFFACC15),
                   fontWeight: FontWeight.w700,
@@ -594,7 +596,10 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
         c.started &&
         c.result == null) {
       return Stack(fit: StackFit.expand, children: [
-        GameScreen(key: ValueKey(c.match), aim: aim, match: c),
+        if (widget.duel || c.duelMode)
+          DuelArenaScreen(key: ValueKey('duel-${c.match}'), client: c)
+        else
+          GameScreen(key: ValueKey(c.match), aim: aim, match: c),
         if (c.paused)
           ColoredBox(
               color: const Color(0xaa0b1220),
@@ -611,9 +616,9 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     return Scaffold(
         appBar: AppBar(
             title: Text(c?.joined == true
-                ? (widget.duel ? '1v1 Duel' : 'Squad Defense')
+                ? ((widget.duel || c?.duelMode == true) ? 'Room Duel' : 'Squad Defense')
                 : widget.create
-                    ? (widget.duel ? 'Host 1v1 Duel' : 'Create room')
+                    ? (widget.duel ? 'Host Room Duel' : 'Create room')
                     : 'Join room'),
             actions: [
               IconButton(
