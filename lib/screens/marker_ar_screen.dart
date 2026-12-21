@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import '../game/arena_calibration.dart';
 import '../game/blaster.dart';
 import '../game/cover.dart';
+import '../game/duel.dart';
 import '../game/game_mode.dart';
 import '../services/marker_tracker.dart';
 import '../services/native_vision_service.dart';
@@ -60,6 +61,8 @@ class _MarkerArScreenState extends State<MarkerArScreen>
   int _bravoScore = 0;
   int _blocked = 0;
   int _health = 100;
+  final DuelState _duel = DuelState();
+  int? _lastTargetId;
   int _shield = 25;
   int _energy = 100;
   int _timeLeft = 120;
@@ -210,6 +213,7 @@ class _MarkerArScreenState extends State<MarkerArScreen>
     final tracker = _vision.markerTracker;
     DetectedMarker? target;
     double bestCenterDist = double.infinity;
+    double targetCenterY = 0.5;
 
     for (final det in frame.markers) {
       final reg = tracker.activeTarget(det.id);
@@ -223,6 +227,7 @@ class _MarkerArScreenState extends State<MarkerArScreen>
       if (d < aimRadius && d < bestCenterDist) {
         bestCenterDist = d;
         target = det;
+        targetCenterY = dyPt;
       }
     }
 
@@ -259,19 +264,28 @@ class _MarkerArScreenState extends State<MarkerArScreen>
     _sfx('hit.wav', volume: 0.85);
     if (_prefs.haptic) HapticFeedback.lightImpact();
 
-    final pts = _blaster.damage * 10;
+    final headshot = isHeadshotAim(targetCenterY);
+    final killShot = _duel.isKillShot(target.id, headshot: headshot);
+    final damage = _duel.applyShot(target.id, headshot: headshot);
+    final pts = damage;
     setState(() {
       _hits++;
+      _lastTargetId = target!.id;
       _score += pts;
-      if (target!.id.isEven) {
+      if (target.id.isEven) {
         _bravoScore += pts;
       } else {
         _alphaScore += pts;
       }
-      _feedback =
-          'HIT #${target.id} (+$pts) at ${target.distMeters.toStringAsFixed(2)} m!';
+      _feedback = killShot
+          ? 'KILL! ${headshot ? 'HEADSHOT ' : ''}Player #${target.id} down • Kills ${_duel.kills}'
+          : '${headshot ? 'HEADSHOT' : 'HIT'} #${target.id} -$damage HP • '
+              'Opponent HP ${_duel.hpOf(target.id)}/100';
       final limit = widget.mode.defaultScoreLimit;
-      if (limit > 0 && _hits >= limit) {
+      if (widget.mode == GameMode.cameraArDuel && killShot) {
+        _ended = true;
+        _sfx('siege/victory.wav');
+      } else if (limit > 0 && _hits >= limit) {
         _ended = true;
         _sfx('siege/victory.wav');
       }
@@ -288,6 +302,8 @@ class _MarkerArScreenState extends State<MarkerArScreen>
       _bravoScore = 0;
       _blocked = 0;
       _health = 100;
+      _duel.reset();
+      _lastTargetId = null;
       _shield = 25;
       _energy = _blaster.maxEnergy;
       _timeLeft = widget.mode.defaultDurationSeconds;
@@ -372,6 +388,7 @@ class _MarkerArScreenState extends State<MarkerArScreen>
                   Text('${widget.mode.label} • Score $_score • Hits $_hits'),
                   Text('ALPHA $_alphaScore  •  BRAVO $_bravoScore'),
                   Text('Cover blocks: $_blocked'),
+                  Text('Kills ${_duel.kills} • Headshots ${_duel.headshots}'),
                   const SizedBox(height: 20),
                   FilledButton(
                       onPressed: _rematch, child: const Text('Rematch')),
@@ -454,6 +471,12 @@ class _MarkerArScreenState extends State<MarkerArScreen>
                           _Badge(
                             text: 'A $_alphaScore : B $_bravoScore',
                             color: const Color(0xFFFACC15),
+                          ),
+                          _Badge(
+                            text: _lastTargetId == null
+                                ? 'OPP HP 100/100 • KILLS ${_duel.kills}'
+                                : 'OPP #$_lastTargetId HP ${_duel.hpOf(_lastTargetId!)}/100 • KILLS ${_duel.kills}',
+                            color: const Color(0xFFFF8A80),
                           ),
                           ValueListenableBuilder<TrackingState>(
                             valueListenable:

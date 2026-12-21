@@ -99,19 +99,34 @@ class _StartScreenState extends State<StartScreen> {
                           ),
                       ],
                     ),
-                    const SizedBox(height: 4),
+                    Image.asset('assets/images/logo.png', height: 118),
+                    const SizedBox(height: 2),
                     const Text(
                       'TABLETOP SIEGE',
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        fontSize: 30,
+                        fontSize: 34,
                         fontWeight: FontWeight.w900,
-                        letterSpacing: 1.7,
+                        letterSpacing: 2.2,
+                        color: Color(0xffffd166),
+                        shadows: [
+                          Shadow(color: Color(0xaaFF5252), blurRadius: 14),
+                        ],
+                      ),
+                    ),
+                    const Text(
+                      'DEFEND THE TABLE • SURVIVE THE WAVES',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 2.4,
+                        color: Color(0xff34ffa0),
                       ),
                     ),
                     const SizedBox(height: 8),
                     SizedBox(
-                      height: 148,
+                      height: 132,
                       child: Stack(
                         children: [
                           Positioned.fill(
@@ -168,8 +183,8 @@ class _StartScreenState extends State<StartScreen> {
                     const SizedBox(height: 10),
                     FilledButton(
                       style: FilledButton.styleFrom(
-                        backgroundColor: const Color(0xff34ffa0),
-                        foregroundColor: const Color(0xff07131a),
+                        backgroundColor: const Color(0xffff5252),
+                        foregroundColor: Colors.white,
                         minimumSize: const Size(48, 56),
                       ),
                       onPressed: widget.onPlay ??
