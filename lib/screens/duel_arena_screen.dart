@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import '../game/blaster.dart';
 import '../game/duel.dart';
 import '../game/heading_targeting.dart';
+import '../game/person_gate.dart';
 import '../network/client.dart';
 import '../services/aim_service.dart';
 import '../services/marker_tracker.dart';
@@ -25,6 +26,11 @@ import '../services/settings.dart';
 /// never does nothing. Marker-tag lock (camera sees the enemy tag near
 /// the crosshair) also counts and enables headshots. Host is
 /// authoritative for cone, gun damage, HP, teams, rounds and the clock.
+///
+/// v8 PERSON GATE: a shot damages only when ML Kit pose detection sees
+/// a person at the crosshair (or the opponent tag is locked) AND the
+/// heading agrees that direction is the opponent. Firing at walls,
+/// floor or random objects is a MISS — no more damage from anywhere.
 class DuelArenaScreen extends StatefulWidget {
   const DuelArenaScreen({super.key, required this.client, this.visionService});
   final Client client;
@@ -64,6 +70,11 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
   Timer? _reloadTimer;
   Timer? _tickTimer;
   Timer? _fireTimer;
+  // v8 person-detection smoothing: last seen persons + when (500ms grace
+  // so one dropped ML Kit frame does not eat a legit shot).
+  List<PersonBox> _lastPersons = const [];
+  int _lastPersonMs = 0;
+  void Function()? _frameListener;
 
   Client get _c => widget.client;
   DuelMatch? get _duel => _c.duel;
@@ -85,6 +96,14 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
       _vision.start(
           targetFps: _prefs.batterySaver ? 8 : _prefs.detectionFps);
     }
+    _frameListener = () {
+      final persons = _vision.frameNotifier.value.persons;
+      if (persons.isNotEmpty) {
+        _lastPersons = persons;
+        _lastPersonMs = DateTime.now().millisecondsSinceEpoch;
+      }
+    };
+    _vision.frameNotifier.addListener(_frameListener!);
     // Heading broadcast (~4/s) + HUD refresh; sensitivity applies live.
     _tickTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
       if (!mounted) return;
@@ -102,6 +121,9 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
     _reloadTimer?.cancel();
     _tickTimer?.cancel();
     _fireTimer?.cancel();
+    if (_frameListener != null) {
+      _vision.frameNotifier.removeListener(_frameListener!);
+    }
     _hurt.dispose();
     _aim.dispose();
     if (widget.visionService == null) _vision.dispose();
@@ -256,6 +278,14 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
     });
   }
 
+  /// Persons visible now, with 500ms smoothing over dropped frames.
+  List<PersonBox> _personsNow(int nowMs) {
+    final frame = _vision.frameNotifier.value;
+    if (frame.persons.isNotEmpty) return frame.persons;
+    if (nowMs - _lastPersonMs <= 500) return _lastPersons;
+    return const [];
+  }
+
   void _fire() {
     final d = _duel;
     final me = _me;
@@ -312,16 +342,15 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
       return;
     }
     if (target == null) {
-      // Tagless heading targeting: host applies the cone (or v5 fallback
-      // when uncalibrated/stale). Local pre-check only picks the feedback
-      // text; the claim always goes to the host.
+      // v8 PERSON GATE: no opponent tag locked, so ML Kit must see a
+      // person at the crosshair AND heading must agree it is the
+      // opponent. Random objects/walls/floor = MISS, no claim sent.
       final victimId = pickFallbackTarget(d, _c.id, _lastTargetId);
       if (victimId == null) {
         setState(() => _feedback = 'No alive opponent.');
         return;
       }
       final victim = d.player(victimId)!;
-      _lastTargetId = victim.id;
       final ids = d.players.keys.toList()..sort();
       final bearing = relativeBearingDeg(
           ids.indexOf(_c.id), ids.indexOf(victim.id), ids.length);
@@ -334,18 +363,31 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
         calibrated: _calibrated,
         sampleAgeMs: _aim.headingAgeMs(now),
       );
-      final damage = _blaster.duelDamageAt(headshot: false);
-      if (verdict.isHit) {
-        _hitmarkerUntilMs = now + 350;
-        setState(() => _feedback =
-            'HIT ${victim.name} -$damage HP '
-            '(${math.max(0, victim.hp - damage)}/100)');
-      } else {
-        setState(() => _feedback =
-            'MISS — you are aiming away from ${victim.name}! Turn toward them.');
+      final gate = evaluatePersonGate(
+          persons: _personsNow(now), heading: verdict);
+      switch (gate.outcome) {
+        case PersonGateOutcome.noTarget:
+          setState(() => _feedback =
+              'NO TARGET — aim at the player, not objects!');
+          return;
+        case PersonGateOutcome.notOpponent:
+          setState(() => _feedback =
+              'NOT YOUR OPPONENT — turn toward ${victim.name}!');
+          return;
+        case PersonGateOutcome.hit:
+        case PersonGateOutcome.headshot:
+        case PersonGateOutcome.markerHit:
+          break;
       }
+      _lastTargetId = victim.id;
+      final headshot = gate.isHeadshot;
+      final damage = _blaster.duelDamageAt(headshot: headshot);
+      _hitmarkerUntilMs = now + 350;
+      setState(() => _feedback =
+          '${headshot ? 'HEADSHOT' : 'HIT'} ${victim.name} '
+          '-$damage HP (${math.max(0, victim.hp - damage)}/100)');
       _c.duelHit(victim.id,
-          headshot: false,
+          headshot: headshot,
           headingDeg: _aim.myAngle,
           calibrated: _calibrated,
           blasterIndex: _blaster.index,
@@ -441,17 +483,27 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
       calibrated: _calibrated,
       sampleAgeMs: _aim.headingAgeMs(DateTime.now().millisecondsSinceEpoch),
     );
-    return switch (verdict.outcome) {
-      HeadingShotOutcome.coneHit =>
+    final persons =
+        _personsNow(DateTime.now().millisecondsSinceEpoch);
+    final gate = evaluatePersonGate(persons: persons, heading: verdict);
+    return switch (gate.outcome) {
+      PersonGateOutcome.hit =>
+        ('PERSON DETECTED • LOCKED: ${victim.name}',
+            const Color(0xFF34FFA0), true),
+      PersonGateOutcome.headshot =>
+        ('HEADSHOT ZONE: ${victim.name}', const Color(0xFFFF4D2E), true),
+      PersonGateOutcome.markerHit =>
         ('LOCKED: ${victim.name}', const Color(0xFF34FFA0), true),
-      HeadingShotOutcome.coneMiss => (
-          'MISS ZONE — turn toward ${victim.name}',
+      PersonGateOutcome.notOpponent => (
+          'PERSON SEEN — not ${victim.name}, turn toward them',
           const Color(0xFFFACC15),
           false
         ),
-      HeadingShotOutcome.fallbackHit => (
-          'TARGET: ${victim.name} • centred aim',
-          const Color(0xFF38BDF8),
+      PersonGateOutcome.noTarget => (
+          frame.personDetectionAvailable
+              ? 'NO TARGET — aim at the player'
+              : 'NO TARGET — person detection unavailable',
+          const Color(0xFF94A3B8),
           false
         ),
     };
@@ -581,224 +633,345 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
               const IgnorePointer(
                 child: ColoredBox(color: Color(0x66000000)),
               ),
+            // v8 COMPACT HUD: corners only, camera view stays clear.
             SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.all(10),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Wrap(spacing: 6, runSpacing: 6, children: [
-                          _badge(
-                              d?.teamMode == true
-                                  ? 'ROUND ${d?.round ?? 1} • 2v2 FIRST TO 3'
-                                  : 'ROUND ${d?.round ?? 1} • FIRST TO 3',
-                              const Color(0xFFFACC15)),
-                          _badge(
-                              '⏱ ${formatClock(d?.timeLeftSec ?? DuelMatch.roundLimitSec)}',
-                              (d?.timeLeftSec ?? 99) <= 15
-                                  ? Colors.redAccent
-                                  : Colors.white),
-                          _badge(
-                              'YOU #${_c.id}${me != null && me.team >= 0 ? ' ${DuelMatch.teamLabel(me.team)}' : ''} HP $myHp/100',
-                              lowHp ? Colors.redAccent : const Color(0xFF4ADE80)),
-                          _badge(
-                              _calibrated
-                                  ? 'HEADING ${_aim.myAngle.round()}°'
-                                  : 'NOT CALIBRATED',
-                              _calibrated
-                                  ? const Color(0xFF38BDF8)
-                                  : const Color(0xFFFACC15)),
-                          if (d?.teamMode == true)
-                            _badge(
-                                'ALPHA ${d!.teamRoundWins[0]} — ${d.teamRoundWins[1]} BRAVO',
-                                const Color(0xFF38BDF8)),
-                        ]),
-                        const SizedBox(height: 6),
-                        if (d != null)
-                          Wrap(spacing: 6, runSpacing: 6, children: [
-                            for (final p in d.players.values)
-                              _badge(
-                                '${p.id == _c.id ? 'YOU' : p.name} #${p.id}'
-                                '${p.team >= 0 ? ' ${DuelMatch.teamLabel(p.team)}' : ''} '
-                                '${p.alive ? 'HP ${p.hp}' : 'DEAD'} '
-                                '• Wins ${p.roundWins} • Kills ${p.kills}',
-                                !p.alive
-                                    ? const Color(0xFF94A3B8)
-                                    : (d.teamMode &&
-                                            me != null &&
-                                            p.team == me.team &&
-                                            p.id != _c.id)
-                                        ? const Color(0xFF4ADE80)
-                                        : Colors.white,
-                              ),
-                          ]),
-                        const SizedBox(height: 6),
-                        ValueListenableBuilder<VisionFrame>(
-                          valueListenable: _vision.frameNotifier,
-                          builder: (_, __, ___) {
-                            final (label, color, locked) = _lockInfo();
-                            if (label.isEmpty) return const SizedBox.shrink();
-                            return Container(
+              child: Stack(
+                children: [
+                  // Top-left: compact player list.
+                  if (d != null)
+                    Positioned(
+                      left: 8,
+                      top: 8,
+                      width: 136,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (final pl in d.players.values)
+                            Container(
+                              margin: const EdgeInsets.only(bottom: 4),
                               padding: const EdgeInsets.symmetric(
-                                  horizontal: 10, vertical: 5),
+                                  horizontal: 7, vertical: 4),
                               decoration: BoxDecoration(
-                                color: const Color(0xCC0B1220),
+                                color: const Color(0xB30B1220),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                    color: !pl.alive
+                                        ? const Color(0xFF475569)
+                                        : pl.id == _c.id
+                                            ? const Color(0xFF34FFA0)
+                                            : Colors.redAccent
+                                                .withValues(alpha: 0.7)),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    '${pl.id == _c.id ? 'YOU' : pl.name} '
+                                    '${pl.alive ? '${pl.hp} HP' : 'DEAD'}'
+                                    ' • W${pl.roundWins} K${pl.kills}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w800),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  LinearProgressIndicator(
+                                    value: pl.hp / DuelMatch.maxHp,
+                                    minHeight: 4,
+                                    backgroundColor: const Color(0xFF1E293B),
+                                    valueColor: AlwaysStoppedAnimation<Color>(
+                                        pl.hp <= 30
+                                            ? Colors.red
+                                            : const Color(0xFF4ADE80)),
+                                  ),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  // Top-centre: round + timer pill.
+                  Align(
+                    alignment: Alignment.topCenter,
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: _pill(
+                        '${d?.teamMode == true ? '2v2 • ' : ''}'
+                        'ROUND ${d?.round ?? 1} • '
+                        '${formatClock(d?.timeLeftSec ?? DuelMatch.roundLimitSec)}',
+                        (d?.timeLeftSec ?? 99) <= 15
+                            ? Colors.redAccent
+                            : const Color(0xFFFACC15),
+                      ),
+                    ),
+                  ),
+                  // Top-right: own HP + kill feed.
+                  Positioned(
+                    right: 8,
+                    top: 8,
+                    width: 104,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _pill(
+                          'YOU HP $myHp',
+                          lowHp
+                              ? Colors.redAccent
+                              : const Color(0xFF4ADE80),
+                        ),
+                        const SizedBox(height: 4),
+                        LinearProgressIndicator(
+                          value: myHp / DuelMatch.maxHp,
+                          minHeight: 5,
+                          backgroundColor: const Color(0xAA0B1220),
+                          valueColor: AlwaysStoppedAnimation<Color>(
+                              lowHp ? Colors.red : const Color(0xFF4ADE80)),
+                        ),
+                        const SizedBox(height: 4),
+                        _pill(
+                          _calibrated
+                              ? '${_aim.myAngle.round()}°'
+                              : 'CALIBRATE',
+                          _calibrated
+                              ? const Color(0xFF38BDF8)
+                              : const Color(0xFFFACC15),
+                        ),
+                        for (final line in _killFeed.take(2))
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Text(
+                              line,
+                              textAlign: TextAlign.right,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  color: Color(0xFFFF8A80),
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.w700,
+                                  shadows: [
+                                    Shadow(color: Colors.black, blurRadius: 4)
+                                  ]),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  // Lock / person status: small pill under top-centre.
+                  Align(
+                    alignment: Alignment.topCenter,
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 42),
+                      child: ValueListenableBuilder<VisionFrame>(
+                        valueListenable: _vision.frameNotifier,
+                        builder: (_, __, ___) {
+                          final (label, color, locked) = _lockInfo();
+                          if (label.isEmpty) {
+                            return const SizedBox.shrink();
+                          }
+                          return ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 300),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: const Color(0xB30B1220),
                                 borderRadius: BorderRadius.circular(999),
                                 border: Border.all(
-                                    color: color, width: locked ? 2 : 1.2),
+                                    color: color, width: locked ? 2 : 1),
                                 boxShadow: locked
                                     ? [
                                         BoxShadow(
-                                            color: color.withValues(alpha: 0.45),
-                                            blurRadius: 12)
+                                            color:
+                                                color.withValues(alpha: 0.45),
+                                            blurRadius: 10)
                                       ]
                                     : null,
                               ),
                               child: Text(
                                 locked ? '◎ $label' : label,
                                 textAlign: TextAlign.center,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                     color: color,
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w900,
-                                    letterSpacing: 0.6),
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w900),
                               ),
-                            );
-                          },
-                        ),
-                        const SizedBox(height: 6),
-                        LinearProgressIndicator(
-                          value: myHp / DuelMatch.maxHp,
-                          minHeight: 10,
-                          backgroundColor: const Color(0xAA0B1220),
-                          valueColor: AlwaysStoppedAnimation<Color>(
-                              lowHp ? Colors.red : const Color(0xFF4ADE80)),
-                        ),
-                        if (_killFeed.isNotEmpty) ...[
-                          const SizedBox(height: 6),
-                          for (final line in _killFeed)
-                            Align(
-                              alignment: Alignment.centerRight,
-                              child: _badge(line, const Color(0xFFFF8A80)),
                             ),
-                        ],
-                      ],
+                          );
+                        },
+                      ),
                     ),
-                    if (!_calibrationDismissed &&
-                        d?.phase == DuelPhase.fighting)
-                      _rise(_calibrationCard())
-                    else if (d?.phase == DuelPhase.roundOver)
-                      _rise(_banner(
-                        '${d!.teamMode && d.roundWinnerTeam >= 0 ? '${DuelMatch.teamLabel(d.roundWinnerTeam)} WINS' : '${_nameOf(d.roundWinner)} WINS'} ROUND ${d.round}!\n'
-                        'Next round in ${_c.duelCountdown}…',
-                        const Color(0xFFFACC15),
-                      ))
-                    else if (d?.phase == DuelPhase.matchOver)
-                      _rise(_podium(d!))
-                    else if (me != null && !me.alive)
-                      _banner('ELIMINATED\nSpectating — last player/team alive wins the round',
-                          Colors.redAccent),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Container(
+                  ),
+                  // Centre cards (calibration / round / podium / eliminated).
+                  if (!_calibrationDismissed &&
+                      d?.phase == DuelPhase.fighting)
+                    Center(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 20),
+                        child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 330),
+                            child: _rise(_calibrationCard())),
+                      ),
+                    )
+                  else if (d?.phase == DuelPhase.roundOver)
+                    Center(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 20),
+                        child: _rise(_banner(
+                          '${d!.teamMode && d.roundWinnerTeam >= 0 ? '${DuelMatch.teamLabel(d.roundWinnerTeam)} WINS' : '${_nameOf(d.roundWinner)} WINS'} ROUND ${d.round}!\n'
+                          'Next round in ${_c.duelCountdown}…',
+                          const Color(0xFFFACC15),
+                        )),
+                      ),
+                    )
+                  else if (d?.phase == DuelPhase.matchOver)
+                    Center(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 350),
+                            child: _rise(_podium(d!))),
+                      ),
+                    )
+                  else if (me != null && !me.alive)
+                    const Align(
+                      alignment: Alignment(0, -0.35),
+                      child: IgnorePointer(
+                        child: Text(
+                          'ELIMINATED — spectating',
+                          style: TextStyle(
+                              color: Colors.redAccent,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w900,
+                              shadows: [
+                                Shadow(color: Colors.black, blurRadius: 6)
+                              ]),
+                        ),
+                      ),
+                    ),
+                  // Feedback: compact, above the thumb controls.
+                  Positioned(
+                    left: 16,
+                    right: 16,
+                    bottom: 116,
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 320),
+                        child: Container(
                           padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 6),
+                              horizontal: 10, vertical: 5),
                           decoration: BoxDecoration(
-                            color: const Color(0xCC0B1220),
-                            borderRadius: BorderRadius.circular(8),
+                            color: const Color(0xB30B1220),
+                            borderRadius: BorderRadius.circular(999),
                             border: Border.all(
                                 color: Color(_blaster.colorArgb)
-                                    .withValues(alpha: 0.6)),
+                                    .withValues(alpha: 0.7)),
                           ),
                           child: Text(
                             _feedback,
                             textAlign: TextAlign.center,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                                fontSize: 13,
+                                fontSize: 12,
                                 color: Colors.white,
                                 fontWeight: FontWeight.w700),
                           ),
                         ),
-                        const SizedBox(height: 8),
-                        Builder(builder: (context) {
-                          final aimRing = _ringButton(
-                            label: 'AIM',
-                            icon: Icons.center_focus_strong,
-                            color: const Color(0xFF38BDF8),
-                            active: _aimHeld && _canFight,
-                            size: 84,
-                            onDown: () {
-                              if (_canFight) {
-                                setState(() => _aimHeld = true);
-                              }
-                            },
-                            onUp: () => setState(() => _aimHeld = false),
-                          );
-                          final fireRing = _ringButton(
-                            label: 'FIRE',
-                            icon: Icons.gps_fixed,
-                            color: const Color(0xFFFF4D2E),
-                            active: _fireHeld && _canFight,
-                            size: 104,
-                            onDown: _fireDown,
-                            onUp: _fireUp,
-                          );
-                          final centre =
-                              Column(mainAxisSize: MainAxisSize.min, children: [
+                      ),
+                    ),
+                  ),
+                  // Thumb controls: AIM small, FIRE big at thumb corner,
+                  // Reload/Calibrate small stacked beside FIRE.
+                  Positioned(
+                    left: 12,
+                    right: 12,
+                    bottom: 12,
+                    child: Builder(builder: (context) {
+                      final aimRing = _ringButton(
+                        label: 'AIM',
+                        icon: Icons.center_focus_strong,
+                        color: const Color(0xFF38BDF8),
+                        active: _aimHeld && _canFight,
+                        size: 64,
+                        onDown: () {
+                          if (_canFight) setState(() => _aimHeld = true);
+                        },
+                        onUp: () => setState(() => _aimHeld = false),
+                      );
+                      final fireRing = _ringButton(
+                        label: 'FIRE',
+                        icon: Icons.gps_fixed,
+                        color: const Color(0xFFFF4D2E),
+                        active: _fireHeld && _canFight,
+                        size: 92,
+                        onDown: _fireDown,
+                        onUp: _fireUp,
+                      );
+                      final ammo = SizedBox(
+                        width: 68,
+                        child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
                               Text(
                                 _reloading
-                                    ? 'RELOADING…'
-                                    : '${_blaster.label}  $_ammo/${_blaster.magazineSize}',
+                                    ? 'RELOADING'
+                                    : '${_blaster.label} $_ammo/${_blaster.magazineSize}',
+                                maxLines: 1,
                                 style: TextStyle(
                                     color: _ammo == 0
                                         ? Colors.redAccent
                                         : Colors.white,
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w900),
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w900,
+                                    shadows: const [
+                                      Shadow(
+                                          color: Colors.black, blurRadius: 4)
+                                    ]),
                               ),
                               const SizedBox(height: 4),
-                              SizedBox(
-                                width: 110,
-                                child: LinearProgressIndicator(
-                                  value: _ammo / _blaster.magazineSize,
-                                  minHeight: 6,
-                                  backgroundColor: const Color(0xAA0B1220),
-                                  valueColor: AlwaysStoppedAnimation<Color>(
-                                      Color(_blaster.colorArgb)),
-                                ),
+                              LinearProgressIndicator(
+                                value: _ammo / _blaster.magazineSize,
+                                minHeight: 5,
+                                backgroundColor: const Color(0xAA0B1220),
+                                valueColor: AlwaysStoppedAnimation<Color>(
+                                    Color(_blaster.colorArgb)),
                               ),
-                              const SizedBox(height: 6),
-                              Row(mainAxisSize: MainAxisSize.min, children: [
-                                OutlinedButton.icon(
-                                  onPressed: _startReload,
-                                  icon: const Icon(Icons.refresh, size: 15),
-                                  label: const Text('Reload'),
-                                ),
-                                const SizedBox(width: 6),
-                                OutlinedButton.icon(
-                                  onPressed: _calibrate,
-                                  icon: const Icon(Icons.explore, size: 15),
-                                  label: const Text('Calibrate'),
-                                ),
-                              ]),
-                            ]);
-                          // Left-handed setting swaps AIM/FIRE sides.
-                          return Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            children: _prefs.mirror
-                                ? [fireRing, centre, aimRing]
-                                : [aimRing, centre, fireRing],
-                          );
-                        }),
-                      ],
-                    ),
-                  ],
-                ),
+                            ]),
+                      );
+                      final smallButtons = Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _smallButton(Icons.refresh, 'Reload',
+                                const Color(0xFF4ADE80), _startReload),
+                            const SizedBox(height: 6),
+                            _smallButton(Icons.explore, 'Calibrate',
+                                const Color(0xFF38BDF8), _calibrate),
+                          ]);
+                      final children = _prefs.mirror
+                          ? [fireRing, smallButtons, const Spacer(), ammo, aimRing]
+                          : [aimRing, ammo, const Spacer(), smallButtons, fireRing];
+                      return Row(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          for (var i = 0; i < children.length; i++) ...[
+                            if (i > 0 && children[i] is! Spacer &&
+                                children[i - 1] is! Spacer)
+                              const SizedBox(width: 8),
+                            children[i],
+                          ],
+                        ],
+                      );
+                    }),
+                  ),
+                ],
               ),
             ),
           ],
@@ -939,9 +1112,9 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
           TextButton(
             onPressed: () => setState(() {
               _calibrationDismissed = true;
-              _feedback = 'Centred-aim mode: FIRE hits your opponent.';
+              _feedback = 'Person-gated aim: FIRE only hits a detected player.';
             }),
-            child: const Text('Skip — use centred aim'),
+            child: const Text('Skip — person-gated aim'),
           ),
         ]),
       );
@@ -988,16 +1161,38 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
         ),
       );
 
-  Widget _badge(String text, Color color) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+  Widget _pill(String text, Color color) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
         decoration: BoxDecoration(
-          color: const Color(0xD80B1220),
-          borderRadius: BorderRadius.circular(8),
+          color: const Color(0xB30B1220),
+          borderRadius: BorderRadius.circular(999),
           border: Border.all(color: color),
         ),
         child: Text(text,
+            maxLines: 1,
             style: TextStyle(
-                color: color, fontSize: 11, fontWeight: FontWeight.w800)),
+                color: color, fontSize: 11, fontWeight: FontWeight.w900)),
+      );
+
+  Widget _smallButton(
+          IconData icon, String label, Color color, VoidCallback onTap) =>
+      GestureDetector(
+        onTap: onTap,
+        child: Container(
+          width: 52,
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          decoration: BoxDecoration(
+            color: const Color(0xB30B1220),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: color.withValues(alpha: 0.8)),
+          ),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Icon(icon, color: color, size: 18),
+            Text(label,
+                style: TextStyle(
+                    color: color, fontSize: 9, fontWeight: FontWeight.w800)),
+          ]),
+        ),
       );
 
   Widget _banner(String text, Color color) => Container(
@@ -1077,6 +1272,36 @@ class _DuelOverlayPainter extends CustomPainter {
         canvas.drawLine(Offset(cx + ox * 14, cy + oy * 14),
             Offset(cx + ox * 30, cy + oy * 30), hm);
       }
+    }
+
+    // v8: outline detected persons so the player sees the gate working.
+    for (final person in frame.persons) {
+      final rect = Rect.fromLTRB(
+        person.left * size.width,
+        person.top * size.height,
+        person.right * size.width,
+        person.bottom * size.height,
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(rect, const Radius.circular(10)),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.5
+          ..color = const Color(0xFF34FFA0),
+      );
+      final tp = TextPainter(
+        text: const TextSpan(
+          text: 'PERSON',
+          style: TextStyle(
+            color: Color(0xFF34FFA0),
+            fontSize: 10,
+            fontWeight: FontWeight.w900,
+            backgroundColor: Color(0xAA000000),
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      tp.paint(canvas, Offset(rect.left, rect.top - 16));
     }
 
     final me = duel?.player(myId);
