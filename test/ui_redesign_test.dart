@@ -67,6 +67,10 @@ void main() {
 
     testWidgets('LoadoutScreen switches weapons, plays audio, equips, and picks operator',
         (tester) async {
+      tester.view.physicalSize = const Size(540, 1200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
       final events = <String>[];
       final sfx = SoundEngine(
         headless: true,
@@ -80,31 +84,21 @@ void main() {
           home: LoadoutScreen(soundEngine: sfx),
         ),
       );
-      final sniperFinder = find.text('SNIPER');
-      await tester.ensureVisible(sniperFinder);
       await tester.pumpAndSettle();
+      final sniperFinder = find.text('SNIPER');
       await tester.tap(sniperFinder);
       await tester.pump();
-      final testFire = find.text('TEST FIRE');
-      await tester.ensureVisible(testFire);
-      await tester.pumpAndSettle();
-      await tester.tap(testFire);
+      await tester.tap(find.text('TEST FIRE'));
       await tester.pump();
       expect(events, contains(BlasterType.sniper.fireSound));
 
-      final equipBtn = find.text('EQUIP SNIPER');
-      await tester.ensureVisible(equipBtn);
-      await tester.pumpAndSettle();
-      await tester.tap(equipBtn);
+      await tester.tap(find.text('EQUIP SNIPER'));
       await tester.pump();
       expect(Settings.current.blaster, BlasterType.sniper);
 
       await tester.tap(find.text('OPERATORS'));
       await tester.pumpAndSettle();
-      final valk = find.text('VALKYRIE');
-      await tester.ensureVisible(valk);
-      await tester.pumpAndSettle();
-      await tester.tap(valk);
+      await tester.tap(find.text('VALKYRIE'));
       await tester.pump();
       expect(Settings.current.operatorIndex, 3);
     });
