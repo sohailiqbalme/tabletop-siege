@@ -159,7 +159,7 @@ class _MarkerArScreenState extends State<MarkerArScreen>
   }
 
   void _cycleWeapon() {
-    final values = BlasterType.values;
+    const values = BlasterType.values;
     final next = values[(_blaster.index + 1) % values.length];
     final now = DateTime.now().millisecondsSinceEpoch;
     if (_weapon.switchWeapon(next, now)) {

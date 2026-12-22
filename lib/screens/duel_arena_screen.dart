@@ -5,7 +5,6 @@ import 'dart:ui' as ui;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../game/aim_math.dart';
 import '../game/blaster.dart';
 import '../game/camera_shot_validator.dart';
 import '../game/duel.dart';
@@ -240,10 +239,6 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
                 '(${d.player(d.lastTarget)?.hp ?? 0}/100)';
       }
     }
-    if (_ammo > _blaster.magazineSize) _ammo = _blaster.magazineSize;
-    // New round: refill ammo even if HP never dropped (untouched round
-    // winner used to start the next round with a half-empty magazine),
-    // and drop any reload / held FIRE carried over the break.
     if (!initial && d.round != _lastRound && d.phase == DuelPhase.fighting) {
       _feedback = 'Round ${d.round} — FIGHT!';
       _weapon.resetAll();
@@ -314,7 +309,7 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
   }
 
   void _cycleWeapon() {
-    final values = BlasterType.values;
+    const values = BlasterType.values;
     final next = values[(_blaster.index + 1) % values.length];
     final now = DateTime.now().millisecondsSinceEpoch;
     if (_weapon.switchWeapon(next, now)) {

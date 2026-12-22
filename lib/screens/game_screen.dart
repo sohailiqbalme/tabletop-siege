@@ -200,6 +200,11 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
       if (widget.match != null) return;
       game.feedback('end', 0, 0);
       if (widget.practice) {
+        Settings.current.recordMatch(
+          won: true,
+          kills: world.kills,
+          score: world.score,
+        );
         showDialog<void>(
             context: context,
             barrierDismissible: false,
@@ -214,6 +219,11 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
           if (mounted) Navigator.pop(context);
         });
       } else {
+        Settings.current.recordMatch(
+          won: world.hp > 0,
+          kills: world.kills,
+          score: world.score,
+        );
         Navigator.pushReplacementNamed(context, '/game_over',
             arguments: GameResult(
                 victory: world.hp > 0,
@@ -294,7 +304,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
 
   void _cycleWeapon() {
     if (finished || inactive) return;
-    final values = BlasterType.values;
+    const values = BlasterType.values;
     final next = values[(weapon.blaster.index + 1) % values.length];
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     if (weapon.switchWeapon(next, nowMs)) {
@@ -456,7 +466,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
           onRecenter: _center,
           onReload: _reload,
           onCycleWeapon: _cycleWeapon,
-          onToggleSound: () => sound.syncVolumes(active: !world.ended),
+          onToggleSound: () => sound.syncVolumes(ambientActive: !world.ended),
           weaponLabel: weapon.blaster.label,
           ammo: weapon.ammo,
           magazineSize: weapon.magazineSize,
@@ -864,22 +874,24 @@ class _FallbackArenaBackground extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const ColoredBox(
-      color: Color(0xFF0A1220),
+    final map = Settings.current.map;
+    return ColoredBox(
+      color: map.background,
       child: CustomPaint(
-        painter: _ArenaGridPainter(),
+        painter: _ArenaGridPainter(map.gridColor),
       ),
     );
   }
 }
 
 class _ArenaGridPainter extends CustomPainter {
-  const _ArenaGridPainter();
+  const _ArenaGridPainter(this.gridColor);
+  final Color gridColor;
 
   @override
   void paint(Canvas canvas, Size size) {
     final Paint gridPaint = Paint()
-      ..color = const Color(0x2234FFA0)
+      ..color = gridColor
       ..strokeWidth = 1.0;
 
     final double horizonY = size.height * 0.48;
@@ -896,7 +908,8 @@ class _ArenaGridPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+  bool shouldRepaint(covariant _ArenaGridPainter oldDelegate) =>
+      oldDelegate.gridColor != gridColor;
 }
 
 class _SecondaryActionButton extends StatelessWidget {

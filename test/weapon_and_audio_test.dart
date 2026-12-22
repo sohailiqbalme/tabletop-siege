@@ -62,7 +62,7 @@ void main() {
       final wc = WeaponController(initial: BlasterType.sniper);
       expect(wc.ammo, 5);
 
-      final t0 = 1000;
+      const t0 = 1000;
       final first = wc.tryFire(t0);
       expect(first.didFire, isTrue);
       expect(first.ammoRemaining, 4);

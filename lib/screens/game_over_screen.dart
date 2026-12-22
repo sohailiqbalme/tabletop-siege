@@ -1,8 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../game/siege_game.dart';
+import '../services/settings.dart';
+import '../theme/siege_theme.dart';
 
-/// Displays win/loss status, final score, wave reached, and replay controls.
+/// Displays win/loss status, final score, wave reached, career rank, and replay controls.
 class GameOverScreen extends StatelessWidget {
   const GameOverScreen({
     super.key,
@@ -17,126 +19,138 @@ class GameOverScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final s = Settings.current;
     final Color accent =
-        result.victory ? const Color(0xFF34FFA0) : const Color(0xFFFF5252);
+        result.victory ? SiegeColors.emerald : SiegeColors.crimson;
     final String heading = result.victory ? 'VICTORY!' : 'BASE DESTROYED';
     final String subheading = result.victory
         ? 'All 3 waves cleared. Perimeter secure.'
         : 'The siege broke through your defenses.';
 
     return Scaffold(
-      backgroundColor: const Color(0xFF0B1220),
-      body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
-          child: ListView(
-            children: <Widget>[
-              const SizedBox(height: 8),
-              Column(
-                children: <Widget>[
-                  Icon(
-                    result.victory ? Icons.emoji_events : Icons.shield_outlined,
-                    size: 76,
+      body: SiegeBackdrop(
+        accent: accent,
+        child: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+            child: ListView(
+              children: <Widget>[
+                const SizedBox(height: 8),
+                Center(
+                  child: SiegeBadge(
+                    label: '${s.callSign} • ${s.rankTitle}',
                     color: accent,
                   ),
-                  const SizedBox(height: 16),
-                  Text(
-                    heading,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: accent,
-                      fontSize: 32,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 2.0,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    subheading,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      color: Color(0xFFCBD5E1),
-                      fontSize: 15,
-                    ),
-                  ),
-                  const SizedBox(height: 28),
-                  Container(
-                    padding: const EdgeInsets.all(20),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF162238),
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: accent, width: 1.5),
-                    ),
-                    child: Column(
-                      children: <Widget>[
-                        _StatRow(
-                          label: 'FINAL SCORE',
-                          value: '${result.score}',
-                        ),
-                        const Divider(color: Color(0xFF334155), height: 24),
-                        _StatRow(
-                          label: 'WAVE REACHED',
-                          value: '${result.waveReached} / 3',
-                        ),
-                        const Divider(color: Color(0xFF334155), height: 24),
-                        _StatRow(
-                          label: 'TARGETS DESTROYED',
-                          value: '${result.enemiesDefeated}',
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  ElevatedButton(
-                    onPressed: onRestart ??
-                        () =>
-                            Navigator.of(context).pushReplacementNamed('/game'),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF34FFA0),
-                      foregroundColor: const Color(0xFF07131A),
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
+                ),
+                const SizedBox(height: 18),
+                Column(
+                  children: <Widget>[
+                    Container(
+                      width: 84,
+                      height: 84,
+                      decoration: BoxDecoration(
+                        color: accent.withValues(alpha: 0.14),
+                        shape: BoxShape.circle,
+                        border: Border.all(color: accent, width: 2),
+                      ),
+                      child: Icon(
+                        result.victory
+                            ? Icons.emoji_events
+                            : Icons.shield_outlined,
+                        size: 46,
+                        color: accent,
                       ),
                     ),
-                    child: const Text(
-                      'RESTART',
+                    const SizedBox(height: 16),
+                    Text(
+                      heading,
+                      textAlign: TextAlign.center,
                       style: TextStyle(
-                        fontSize: 18,
+                        color: accent,
+                        fontSize: 30,
                         fontWeight: FontWeight.w900,
-                        letterSpacing: 1.6,
+                        letterSpacing: 2.2,
                       ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      subheading,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: SiegeColors.textSecondary,
+                        fontSize: 14,
+                      ),
+                    ),
+                    const SizedBox(height: 24),
+                    SiegePanel(
+                      borderColor: accent.withValues(alpha: 0.55),
+                      padding: const EdgeInsets.all(18),
+                      child: Column(
+                        children: <Widget>[
+                          _StatRow(
+                            label: 'FINAL SCORE',
+                            value: '${result.score}',
+                            valueColor: SiegeColors.amber,
+                          ),
+                          const Divider(height: 22),
+                          _StatRow(
+                            label: 'WAVE REACHED',
+                            value: '${result.waveReached} / 3',
+                          ),
+                          const Divider(height: 22),
+                          _StatRow(
+                            label: 'TARGETS DESTROYED',
+                            value: '${result.enemiesDefeated}',
+                          ),
+                          const Divider(height: 22),
+                          _StatRow(
+                            label: 'ARENA',
+                            value: s.map.name,
+                            valueColor: s.map.accent,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+                FilledButton.icon(
+                  onPressed: onRestart ??
+                      () => Navigator.of(context).pushReplacementNamed('/game'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: SiegeColors.amber,
+                    foregroundColor: const Color(0xFF0A0D12),
+                    minimumSize: const Size.fromHeight(52),
+                  ),
+                  icon: const Icon(Icons.replay),
+                  label: const Text(
+                    'RESTART',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 1.8,
                     ),
                   ),
-                  const SizedBox(height: 12),
-                  OutlinedButton(
-                    onPressed: onHome ??
-                        () => Navigator.of(context).popUntil((r) => r.isFirst),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.white,
-                      side: const BorderSide(color: Color(0xFF64748B)),
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                    ),
-                    child: const Text(
-                      'HOME',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 1.4,
-                      ),
+                ),
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  onPressed: onHome ??
+                      () => Navigator.of(context).popUntil((r) => r.isFirst),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size.fromHeight(50),
+                  ),
+                  icon: const Icon(Icons.home),
+                  label: const Text(
+                    'HOME',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 1.5,
                     ),
                   ),
-                ],
-              ),
-            ],
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -148,10 +162,12 @@ class _StatRow extends StatelessWidget {
   const _StatRow({
     required this.label,
     required this.value,
+    this.valueColor,
   });
 
   final String label;
   final String value;
+  final Color? valueColor;
 
   @override
   Widget build(BuildContext context) {
@@ -159,21 +175,30 @@ class _StatRow extends StatelessWidget {
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: <Widget>[
         Expanded(
-            child: Text(
-          label,
-          style: const TextStyle(
-            color: Color(0xFF94A3B8),
-            fontSize: 13,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 0.8,
+          child: Text(
+            label,
+            style: const TextStyle(
+              color: SiegeColors.textMuted,
+              fontSize: 12,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.9,
+            ),
           ),
-        )),
-        Text(
-          value,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 20,
-            fontWeight: FontWeight.w900,
+        ),
+        const SizedBox(width: 8),
+        Flexible(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerRight,
+            child: Text(
+              value,
+              maxLines: 1,
+              style: TextStyle(
+                color: valueColor ?? SiegeColors.textPrimary,
+                fontSize: 18,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
           ),
         ),
       ],

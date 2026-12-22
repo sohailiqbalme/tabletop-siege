@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show kProfileMode;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 import '../game/blaster.dart';
+import '../game/loadout_data.dart';
 import '../network/client.dart';
 import '../network/discovery.dart';
 import '../network/meter.dart';
@@ -978,6 +979,26 @@ class _RoomScreenState extends State<RoomScreen>
                       color: prefs.blaster == b ? _kNeon : _kMuted),
                   onSelected: (_) {
                     prefs.blaster = b;
+                    prefs.save();
+                    refresh();
+                  },
+                ),
+            ]),
+            const SizedBox(height: 10),
+            Wrap(spacing: 6, runSpacing: 6, children: [
+              for (final m in ArenaMap.all)
+                ChoiceChip(
+                  avatar: Icon(m.icon, size: 14, color: m.accent),
+                  label: Text(m.name, style: const TextStyle(fontSize: 10.5)),
+                  selected: prefs.arenaMapIndex == m.index,
+                  selectedColor: m.accent.withValues(alpha: 0.22),
+                  backgroundColor: const Color(0xFF0D1930),
+                  side: BorderSide(
+                      color: prefs.arenaMapIndex == m.index
+                          ? m.accent
+                          : _kPanelEdge),
+                  onSelected: (_) {
+                    prefs.arenaMapIndex = m.index;
                     prefs.save();
                     refresh();
                   },

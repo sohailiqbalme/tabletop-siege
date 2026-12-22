@@ -1,11 +1,12 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
-import 'services/settings.dart';
 import 'game/siege_game.dart';
 import 'screens/game_over_screen.dart';
 import 'screens/game_screen.dart';
 import 'screens/start_screen.dart';
+import 'services/settings.dart';
+import 'theme/siege_theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -13,10 +14,11 @@ Future<void> main() async {
     const <DeviceOrientation>[DeviceOrientation.portraitUp],
   );
   await Settings.current.load();
+  await Settings.current.applyFullscreen();
   runApp(const TabletopSiegeApp());
 }
 
-/// Root widget configuring portrait AR-Lite theme and routes.
+/// Root widget configuring portrait AR-Lite theme and smooth routes.
 class TabletopSiegeApp extends StatelessWidget {
   const TabletopSiegeApp({super.key});
 
@@ -25,23 +27,12 @@ class TabletopSiegeApp extends StatelessWidget {
     return MaterialApp(
       title: 'Tabletop Siege',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        useMaterial3: true,
-        brightness: Brightness.dark,
-        scaffoldBackgroundColor: const Color(0xFF0B1220),
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF34FFA0),
-          brightness: Brightness.dark,
-        ),
-      ),
+      theme: buildSiegeTheme(),
       initialRoute: '/',
       onGenerateRoute: (RouteSettings settings) {
         switch (settings.name) {
           case '/game':
-            return MaterialPageRoute<void>(
-              builder: (_) => const GameScreen(),
-              settings: settings,
-            );
+            return siegeRoute<void>(const GameScreen(), settings: settings);
           case '/game_over':
             final Object? args = settings.arguments;
             final GameResult result = args is GameResult
@@ -52,16 +43,13 @@ class TabletopSiegeApp extends StatelessWidget {
                     waveReached: 1,
                     enemiesDefeated: 0,
                   );
-            return MaterialPageRoute<void>(
-              builder: (_) => GameOverScreen(result: result),
+            return siegeRoute<void>(
+              GameOverScreen(result: result),
               settings: settings,
             );
           case '/':
           default:
-            return MaterialPageRoute<void>(
-              builder: (_) => const StartScreen(),
-              settings: settings,
-            );
+            return siegeRoute<void>(const StartScreen(), settings: settings);
         }
       },
     );

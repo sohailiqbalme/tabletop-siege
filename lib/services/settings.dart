@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import '../game/blaster.dart';
 import '../game/game_mode.dart';
+import '../game/loadout_data.dart';
 import 'aim_service.dart';
 
 class Settings {
@@ -9,6 +10,16 @@ class Settings {
   AimMode mode = AimMode.auto;
   BlasterType blaster = BlasterType.pistol;
   GameMode gameMode = GameMode.soloWave;
+  String callSign = 'OPERATOR';
+  int operatorIndex = 0;
+  int skinIndex = 0;
+  int arenaMapIndex = 0;
+  int matchesPlayed = 0;
+  int matchesWon = 0;
+  int totalKills = 0;
+  int totalScore = 0;
+  int bestScore = 0;
+  bool fullscreen = true;
   bool sound = true,
       audioMuted = false,
       low = true,
@@ -27,6 +38,56 @@ class Settings {
   int detectionFps = 12;
   int cameraResHeight = 480;
 
+  SiegeOperator get operator => SiegeOperator.byIndex(operatorIndex);
+  WeaponSkin get skin => WeaponSkin.byIndex(skinIndex);
+  ArenaMap get map => ArenaMap.byIndex(arenaMapIndex);
+
+  /// Active tracer/muzzle/HUD weapon color respecting selected finish.
+  int get activeWeaponColorArgb =>
+      skinIndex == 0 ? blaster.colorArgb : skin.color.toARGB32();
+
+  double get winRate =>
+      matchesPlayed <= 0 ? 0.0 : (matchesWon / matchesPlayed).clamp(0.0, 1.0);
+
+  String get rankTitle {
+    if (matchesWon >= 20 || totalKills >= 250) return 'COMMANDER';
+    if (matchesWon >= 10 || totalKills >= 100) return 'VETERAN';
+    if (matchesWon >= 3 || totalKills >= 25) return 'SPECIALIST';
+    return 'RECRUIT';
+  }
+
+  void recordMatch({
+    required bool won,
+    required int kills,
+    required int score,
+  }) {
+    matchesPlayed++;
+    if (won) matchesWon++;
+    totalKills += kills < 0 ? 0 : kills;
+    totalScore += score < 0 ? 0 : score;
+    if (score > bestScore) bestScore = score;
+    save();
+  }
+
+  void resetStats() {
+    matchesPlayed = 0;
+    matchesWon = 0;
+    totalKills = 0;
+    totalScore = 0;
+    bestScore = 0;
+    save();
+  }
+
+  Future<void> applyFullscreen() async {
+    try {
+      await SystemChrome.setEnabledSystemUIMode(
+        fullscreen ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+      );
+    } on Object {
+      // Ignore on unsupported/headless hosts.
+    }
+  }
+
   double get effectiveEffectsVolume =>
       (sound && !audioMuted) ? (masterVolume * effectsVolume).clamp(0.0, 1.0) : 0.0;
 
@@ -37,6 +98,10 @@ class Settings {
     mode = AimMode.auto;
     blaster = BlasterType.pistol;
     gameMode = GameMode.soloWave;
+    operatorIndex = 0;
+    skinIndex = 0;
+    arenaMapIndex = 0;
+    fullscreen = true;
     sound = true;
     audioMuted = false;
     low = true;
@@ -80,6 +145,24 @@ class Settings {
           }
         }
       }
+      if (m['callSign'] is String && (m['callSign'] as String).trim().isNotEmpty) {
+        callSign = (m['callSign'] as String).trim().toUpperCase();
+      }
+      if (m['operatorIndex'] is num) {
+        operatorIndex = (m['operatorIndex'] as num).toInt().clamp(0, SiegeOperator.all.length - 1);
+      }
+      if (m['skinIndex'] is num) {
+        skinIndex = (m['skinIndex'] as num).toInt().clamp(0, WeaponSkin.all.length - 1);
+      }
+      if (m['arenaMapIndex'] is num) {
+        arenaMapIndex = (m['arenaMapIndex'] as num).toInt().clamp(0, ArenaMap.all.length - 1);
+      }
+      if (m['matchesPlayed'] is num) matchesPlayed = (m['matchesPlayed'] as num).toInt();
+      if (m['matchesWon'] is num) matchesWon = (m['matchesWon'] as num).toInt();
+      if (m['totalKills'] is num) totalKills = (m['totalKills'] as num).toInt();
+      if (m['totalScore'] is num) totalScore = (m['totalScore'] as num).toInt();
+      if (m['bestScore'] is num) bestScore = (m['bestScore'] as num).toInt();
+      if (m['fullscreen'] is bool) fullscreen = m['fullscreen'] as bool;
       if (m['arena'] is bool) arena = m['arena'] as bool;
       if (m['sound'] is bool) sound = m['sound'] as bool;
       if (m['audioMuted'] is bool) audioMuted = m['audioMuted'] as bool;
@@ -120,6 +203,16 @@ class Settings {
         'mode': mode.name,
         'blaster': blaster.name,
         'gameMode': gameMode.name,
+        'callSign': callSign,
+        'operatorIndex': operatorIndex,
+        'skinIndex': skinIndex,
+        'arenaMapIndex': arenaMapIndex,
+        'matchesPlayed': matchesPlayed,
+        'matchesWon': matchesWon,
+        'totalKills': totalKills,
+        'totalScore': totalScore,
+        'bestScore': bestScore,
+        'fullscreen': fullscreen,
         'arena': arena,
         'sound': sound,
         'audioMuted': audioMuted,
