@@ -403,3 +403,15 @@ screen edge; (2) firing anywhere damaged the opponent.
 - Added com.google.mlkit.vision.DEPENDENCIES=pose meta-data.
 - App must launch even if ML Kit totally fails; person gate degrades
   to marker/heading with HUD notice. v8 HUD + person gate kept.
+
+## v9.1 — CI APK size budget fix (no app code change)
+- GitHub run #18: tests passed, split APKs built, then failed only at
+  "APK over budget" — arm64 APK 41,543,598 bytes (~41.5MB) vs old
+  40,000,000-byte budget in .github/workflows/android-apk.yml.
+- Cause: ML Kit pose detection bundled model (~10MB) + v9 release
+  minify/shrink disabled for launch-crash safety.
+- Fix: per-ABI budget raised 40MB -> 60MB in android-apk.yml (single
+  budget covering arm64-v8a/armeabi-v7a/x86_64), with explanatory
+  comment; error now prints ABI, size, and budget.
+- Deliberately NOT done: minify/shrink stay OFF (crash safety),
+  split-per-ABI kept, no abiFilters narrowing. No Dart/Kotlin change.
