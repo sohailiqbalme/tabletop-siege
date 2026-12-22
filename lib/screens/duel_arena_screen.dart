@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../game/blaster.dart';
+import '../game/camera_shot_validator.dart';
 import '../game/duel.dart';
 import '../game/heading_targeting.dart';
 import '../game/person_gate.dart';
@@ -70,10 +71,12 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
   Timer? _reloadTimer;
   Timer? _tickTimer;
   Timer? _fireTimer;
-  // v8 person-detection smoothing: last seen persons + when (500ms grace
-  // so one dropped ML Kit frame does not eat a legit shot).
+  // v8/v10 person-detection smoothing: tightened to 200 ms so quick camera
+  // flicks off a player onto empty air/walls never hit a stale ghost box.
+  static const int _personGraceMs = 200;
   List<PersonBox> _lastPersons = const [];
   int _lastPersonMs = 0;
+  int _lastPersonSourceTs = 0;
   void Function()? _frameListener;
 
   Client get _c => widget.client;
@@ -97,10 +100,25 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
           targetFps: _prefs.batterySaver ? 8 : _prefs.detectionFps);
     }
     _frameListener = () {
-      final persons = _vision.frameNotifier.value.persons;
-      if (persons.isNotEmpty) {
-        _lastPersons = persons;
-        _lastPersonMs = DateTime.now().millisecondsSinceEpoch;
+      final frame = _vision.frameNotifier.value;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (frame.personsTimestampMs > 0) {
+        if (frame.personsTimestampMs != _lastPersonSourceTs) {
+          _lastPersonSourceTs = frame.personsTimestampMs;
+          if (frame.persons.isNotEmpty) {
+            _lastPersons = frame.persons;
+            _lastPersonMs = now;
+          } else {
+            _lastPersons = const [];
+            _lastPersonMs = 0;
+          }
+        }
+      } else if (frame.persons.isNotEmpty) {
+        _lastPersons = frame.persons;
+        _lastPersonMs = now;
+      } else {
+        _lastPersons = const [];
+        _lastPersonMs = 0;
       }
     };
     _vision.frameNotifier.addListener(_frameListener!);
@@ -278,12 +296,64 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
     });
   }
 
-  /// Persons visible now, with 500ms smoothing over dropped frames.
-  List<PersonBox> _personsNow(int nowMs) {
+  /// Persons visible now, with tight 200 ms grace over one dropped ML Kit frame.
+  (List<PersonBox>, int?) _personsNow(int nowMs) {
     final frame = _vision.frameNotifier.value;
-    if (frame.persons.isNotEmpty) return frame.persons;
-    if (nowMs - _lastPersonMs <= 500) return _lastPersons;
-    return const [];
+    if (frame.persons.isNotEmpty) {
+      final age = _vision.personsAgeMs(nowMs) ??
+          (_lastPersonMs > 0 ? nowMs - _lastPersonMs : 0);
+      return (frame.persons, age);
+    }
+    if (_lastPersonMs > 0 && nowMs - _lastPersonMs <= _personGraceMs) {
+      return (_lastPersons, nowMs - _lastPersonMs);
+    }
+    return (const <PersonBox>[], null);
+  }
+
+  /// Evaluates the current camera crosshair using strict hitbox, identity,
+  /// freshness, heading-cone, and cover-occlusion checks.
+  CameraShotResult _evaluateCurrentShot(int nowMs) {
+    final d = _duel;
+    final me = _me;
+    if (d == null || me == null) {
+      return const CameraShotResult(outcome: CameraShotOutcome.noTarget);
+    }
+    final frame = _vision.frameNotifier.value;
+    final (persons, personsAgeMs) = _personsNow(nowMs);
+    final fallbackId = pickFallbackTarget(d, _c.id, _lastTargetId);
+    HeadingShotResult? verdict;
+    if (fallbackId != null) {
+      final victim = d.player(fallbackId)!;
+      final ids = d.players.keys.toList()..sort();
+      final bearing = relativeBearingDeg(
+          ids.indexOf(_c.id), ids.indexOf(victim.id), ids.length);
+      verdict = evaluateHeadingShot(
+        aimHeadingDeg: _aim.myAngle,
+        targetDirectionDeg: bearing,
+        coneDeg: defaultConeDeg +
+            _blaster.hitBonusDegrees +
+            (_aimHeld ? 8 : 0),
+        calibrated: _calibrated,
+        sampleAgeMs: _aim.headingAgeMs(nowMs),
+      );
+    }
+    return CameraShotValidator.evaluate(
+      frame: frame,
+      tracker: _vision.markerTracker,
+      frameAgeMs: _vision.frameAgeMs(nowMs),
+      trackingState: frame.markers.isNotEmpty
+          ? _vision.trackingManager.state
+          : null,
+      duel: d,
+      shooterId: _c.id,
+      shooterTeam: me.team,
+      personsOverride: persons,
+      personsAgeMs: personsAgeMs,
+      heading: verdict,
+      allowTaglessPerson: true,
+      fallbackTargetId: fallbackId,
+      maxPersonAgeMs: _personGraceMs,
+    );
   }
 
   void _fire() {
@@ -312,126 +382,64 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
       });
     }
 
-    final frame = _vision.frameNotifier.value;
-    final tracker = _vision.markerTracker;
-    DetectedMarker? target;
-    var best = double.infinity;
-    var targetCenterY = 0.5;
-    var sawEnemyMarker = false;
-    for (final det in frame.markers) {
-      if (det.id == _c.id || det.id > 3) continue;
-      final enemy = d.player(det.id);
-      if (enemy == null || !enemy.alive) continue;
-      if (d.teamMode && enemy.team >= 0 && enemy.team == me.team) continue;
-      sawEnemyMarker = true;
-      final (dxPt, dyPt) =
-          transformNormalizedPoint(det.cx, det.cy, frame.rotationDeg);
-      final dx = dxPt - 0.5;
-      final dy = dyPt - 0.5;
-      final dist = math.sqrt(dx * dx + dy * dy);
-      final aimRadius =
-          0.48 + (_blaster.hitBonusDegrees * 0.015) + (_aimHeld ? 0.05 : 0);
-      if (dist < aimRadius && dist < best) {
-        best = dist;
-        target = det;
-        targetCenterY = dyPt;
-      }
-    }
-    if (target == null && sawEnemyMarker) {
-      setState(() => _feedback = 'MISS — enemy seen, aim closer to their body!');
-      return;
-    }
-    if (target == null) {
-      // v8 PERSON GATE: no opponent tag locked, so ML Kit must see a
-      // person at the crosshair AND heading must agree it is the
-      // opponent. Random objects/walls/floor = MISS, no claim sent.
-      final victimId = pickFallbackTarget(d, _c.id, _lastTargetId);
-      if (victimId == null) {
-        setState(() => _feedback = 'No alive opponent.');
-        return;
-      }
-      final victim = d.player(victimId)!;
-      final ids = d.players.keys.toList()..sort();
-      final bearing = relativeBearingDeg(
-          ids.indexOf(_c.id), ids.indexOf(victim.id), ids.length);
-      final verdict = evaluateHeadingShot(
-        aimHeadingDeg: _aim.myAngle,
-        targetDirectionDeg: bearing,
-        coneDeg: defaultConeDeg +
-            _blaster.hitBonusDegrees +
-            (_aimHeld ? 8 : 0),
-        calibrated: _calibrated,
-        sampleAgeMs: _aim.headingAgeMs(now),
-      );
-      final gate = evaluatePersonGate(
-          persons: _personsNow(now), heading: verdict);
-      switch (gate.outcome) {
-        case PersonGateOutcome.noTarget:
-          setState(() => _feedback =
-              'NO TARGET — aim at the player, not objects!');
-          return;
-        case PersonGateOutcome.notOpponent:
-          setState(() => _feedback =
-              'NOT YOUR OPPONENT — turn toward ${victim.name}!');
-          return;
-        case PersonGateOutcome.hit:
-        case PersonGateOutcome.headshot:
-        case PersonGateOutcome.markerHit:
-          break;
-      }
-      _lastTargetId = victim.id;
-      final headshot = gate.isHeadshot;
-      final damage = _blaster.duelDamageAt(headshot: headshot);
-      _hitmarkerUntilMs = now + 350;
-      setState(() => _feedback =
-          '${headshot ? 'HEADSHOT' : 'HIT'} ${victim.name} '
-          '-$damage HP (${math.max(0, victim.hp - damage)}/100)');
-      _c.duelHit(victim.id,
-          headshot: headshot,
-          headingDeg: _aim.myAngle,
-          calibrated: _calibrated,
-          blasterIndex: _blaster.index,
-          aimHeld: _aimHeld);
-      return;
-    }
-    // Cover occlusion: a registered cover tag in front blocks the shot.
-    for (final det in frame.markers) {
-      final reg = tracker.activeTarget(det.id);
-      if (reg == null || reg.role != MarkerRole.cover) continue;
-      final sameLine = (det.yawDeg - target.yawDeg).abs() < 14.0 &&
-          (det.pitchDeg - target.pitchDeg).abs() < 14.0;
-      if (sameLine && det.distMeters > 0 && det.distMeters < target.distMeters) {
+    final result = _evaluateCurrentShot(now);
+    if (!result.isHit || result.targetId == null) {
+      if (result.outcome == CameraShotOutcome.occludedByCover) {
         _sfx('siege/armor.wav', volume: 0.75);
-        setState(() => _feedback =
-            'BLOCKED BY COVER — ${_nameOf(target!.id)} is hidden!');
-        return;
       }
+      final msg = switch (result.outcome) {
+        CameraShotOutcome.occludedByCover =>
+          'BLOCKED BY COVER — ${result.targetId != null ? _nameOf(result.targetId!) : 'target'} is hidden!',
+        CameraShotOutcome.friendlyTarget =>
+          'FRIENDLY — hold fire, teammate!',
+        CameraShotOutcome.unregisteredTarget =>
+          'IGNORED — unregistered marker/object!',
+        CameraShotOutcome.unrelatedPerson =>
+          'MISS — unrelated person, not your opponent!',
+        CameraShotOutcome.notOpponent =>
+          'NOT YOUR OPPONENT — turn toward ${result.targetId != null ? _nameOf(result.targetId!) : 'target'}!',
+        CameraShotOutcome.staleTracking =>
+          'TRACKING STALE — hold steady on target!',
+        CameraShotOutcome.noTarget || CameraShotOutcome.confirmedHit =>
+          'NO TARGET — aim directly at the opponent!',
+      };
+      setState(() => _feedback = msg);
+      return;
     }
-    final headshot = isHeadshotAim(targetCenterY);
+
+    final targetId = result.targetId!;
+    final victim = d.player(targetId);
+    if (victim == null || !victim.alive) {
+      setState(() => _feedback = 'NO TARGET — no alive opponent.');
+      return;
+    }
+    final headshot = result.headshot;
     final damage = _blaster.duelDamageAt(
-        headshot: headshot,
-        distanceMeters: target.distMeters > 0 ? target.distMeters : null);
-    _lastTargetId = target.id;
+      headshot: headshot,
+      distanceMeters: result.distanceMeters,
+    );
+    _lastTargetId = targetId;
     _hitmarkerUntilMs = now + 350;
     setState(() => _feedback =
-        '${headshot ? 'HEADSHOT' : 'HIT'} ${_nameOf(target!.id)} '
-        '-$damage HP (${math.max(0, (d.player(target.id)?.hp ?? 100) - damage)}/100)');
-    _c.duelHit(target.id,
-        headshot: headshot,
-        headingDeg: _aim.myAngle,
-        calibrated: _calibrated,
-        blasterIndex: _blaster.index,
-        distanceMeters: target.distMeters > 0 ? target.distMeters : null,
-        aimHeld: _aimHeld,
-        markerLock: true);
+        '${headshot ? 'HEADSHOT' : 'HIT'} ${victim.name} '
+        '-$damage HP (${math.max(0, victim.hp - damage)}/100)');
+    _c.duelHit(
+      targetId,
+      headshot: headshot,
+      headingDeg: _aim.myAngle,
+      calibrated: _calibrated,
+      blasterIndex: _blaster.index,
+      distanceMeters: result.distanceMeters,
+      aimHeld: _aimHeld,
+      markerLock: result.markerLock,
+    );
   }
 
   bool get _canFight =>
       _duel?.phase == DuelPhase.fighting && (_me?.alive ?? false);
 
-  /// Honest target indicator for the HUD: LOCKED only when a marker tag
-  /// is inside the aim radius or the calibrated heading cone covers the
-  /// target; a clear MISS ZONE otherwise; TARGET for centred-aim mode.
+  /// Honest target indicator driven by the exact same [CameraShotValidator]
+  /// used by [_fire], so lock state always matches real hit eligibility.
   (String, Color, bool) _lockInfo() {
     final d = _duel;
     final me = _me;
@@ -439,72 +447,55 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
       return ('', Colors.white, false);
     }
     if (!me.alive) return ('ELIMINATED — spectating', Colors.redAccent, false);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final result = _evaluateCurrentShot(now);
     final frame = _vision.frameNotifier.value;
-    DetectedMarker? best;
-    var bestDist = double.infinity;
-    var sawEnemy = false;
-    for (final det in frame.markers) {
-      if (det.id == _c.id || det.id > 3) continue;
-      final enemy = d.player(det.id);
-      if (enemy == null || !enemy.alive) continue;
-      if (d.teamMode && enemy.team >= 0 && enemy.team == me.team) continue;
-      sawEnemy = true;
-      final (dxPt, dyPt) =
-          transformNormalizedPoint(det.cx, det.cy, frame.rotationDeg);
-      final dx = dxPt - 0.5;
-      final dy = dyPt - 0.5;
-      final dist = math.sqrt(dx * dx + dy * dy);
-      final aimRadius =
-          0.48 + (_blaster.hitBonusDegrees * 0.015) + (_aimHeld ? 0.05 : 0);
-      if (dist < aimRadius && dist < bestDist) {
-        bestDist = dist;
-        best = det;
-      }
-    }
-    if (best != null) {
-      return ('LOCKED: ${_nameOf(best.id)}', const Color(0xFF34FFA0), true);
-    }
-    if (sawEnemy) {
-      return ('MISS ZONE — aim closer to their body', const Color(0xFFFACC15), false);
-    }
-    final victimId = pickFallbackTarget(d, _c.id, _lastTargetId);
-    if (victimId == null) {
-      return ('NO TARGET — no alive opponent', const Color(0xFF94A3B8), false);
-    }
-    final victim = d.player(victimId)!;
-    final ids = d.players.keys.toList()..sort();
-    final bearing = relativeBearingDeg(
-        ids.indexOf(_c.id), ids.indexOf(victim.id), ids.length);
-    final verdict = evaluateHeadingShot(
-      aimHeadingDeg: _aim.myAngle,
-      targetDirectionDeg: bearing,
-      coneDeg:
-          defaultConeDeg + _blaster.hitBonusDegrees + (_aimHeld ? 8 : 0),
-      calibrated: _calibrated,
-      sampleAgeMs: _aim.headingAgeMs(DateTime.now().millisecondsSinceEpoch),
-    );
-    final persons =
-        _personsNow(DateTime.now().millisecondsSinceEpoch);
-    final gate = evaluatePersonGate(persons: persons, heading: verdict);
-    return switch (gate.outcome) {
-      PersonGateOutcome.hit =>
-        ('PERSON DETECTED • LOCKED: ${victim.name}',
-            const Color(0xFF34FFA0), true),
-      PersonGateOutcome.headshot =>
-        ('HEADSHOT ZONE: ${victim.name}', const Color(0xFFFF4D2E), true),
-      PersonGateOutcome.markerHit =>
-        ('LOCKED: ${victim.name}', const Color(0xFF34FFA0), true),
-      PersonGateOutcome.notOpponent => (
-          'PERSON SEEN — not ${victim.name}, turn toward them',
-          const Color(0xFFFACC15),
-          false
+    return switch (result.outcome) {
+      CameraShotOutcome.confirmedHit => (
+          result.headshot
+              ? 'HEADSHOT ZONE: ${_nameOf(result.targetId!)}'
+              : 'LOCKED: ${_nameOf(result.targetId!)}',
+          result.headshot
+              ? const Color(0xFFFF4D2E)
+              : const Color(0xFF34FFA0),
+          true,
         ),
-      PersonGateOutcome.noTarget => (
-          frame.personDetectionAvailable
+      CameraShotOutcome.occludedByCover => (
+          'COVER BLOCKED',
+          const Color(0xFFFACC15),
+          false,
+        ),
+      CameraShotOutcome.friendlyTarget => (
+          'FRIENDLY — hold fire',
+          const Color(0xFF4ADE80),
+          false,
+        ),
+      CameraShotOutcome.unregisteredTarget => (
+          'UNKNOWN TAG — ignored',
+          const Color(0xFF94A3B8),
+          false,
+        ),
+      CameraShotOutcome.unrelatedPerson => (
+          'UNRELATED PERSON — aim at opponent',
+          const Color(0xFFFACC15),
+          false,
+        ),
+      CameraShotOutcome.notOpponent => (
+          'PERSON SEEN — not ${result.targetId != null ? _nameOf(result.targetId!) : 'opponent'}, turn toward them',
+          const Color(0xFFFACC15),
+          false,
+        ),
+      CameraShotOutcome.staleTracking => (
+          'TRACKING STALE — hold steady',
+          const Color(0xFFFACC15),
+          false,
+        ),
+      CameraShotOutcome.noTarget => (
+          frame.personDetectionAvailable || frame.markers.isNotEmpty
               ? 'NO TARGET — aim at the player'
               : 'NO TARGET — person detection unavailable',
           const Color(0xFF94A3B8),
-          false
+          false,
         ),
     };
   }
@@ -556,36 +547,82 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
                 valueListenable: _vision.textureIdNotifier,
                 builder: (_, textureId, __) {
                   if (textureId == null) {
-                    return const ColoredBox(
-                      color: Color(0xFF0B1220),
-                      child: Center(
-                        child: Text(
-                          'CAMERA PREVIEW\nGrant camera permission to target enemy tags',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(color: Color(0xFF94A3B8)),
+                    return Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        const ColoredBox(
+                          color: Color(0xFF0B1220),
+                          child: Center(
+                            child: Text(
+                              'CAMERA PREVIEW\nGrant camera permission to target enemy tags',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: Color(0xFF94A3B8)),
+                            ),
+                          ),
                         ),
-                      ),
+                        IgnorePointer(
+                          child: ValueListenableBuilder<VisionFrame>(
+                            valueListenable: _vision.frameNotifier,
+                            builder: (_, frame, __) {
+                              final lock = _lockInfo();
+                              return CustomPaint(
+                                painter: _DuelOverlayPainter(
+                                  frame: frame,
+                                  duel: d,
+                                  myId: _c.id,
+                                  tracker: _vision.markerTracker,
+                                  reticleColor: lock.$3
+                                      ? lock.$2
+                                      : Color(_blaster.colorArgb),
+                                  lockedMarkerId: lock.$3
+                                      ? _evaluateCurrentShot(nowMs).targetId
+                                      : null,
+                                  hitmarker: nowMs < _hitmarkerUntilMs,
+                                  aimHeld: _aimHeld,
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      ],
                     );
                   }
-                  return Texture(textureId: textureId);
+                  return ValueListenableBuilder<VisionFrame>(
+                    valueListenable: _vision.frameNotifier,
+                    builder: (_, frame, __) {
+                      final lock = _lockInfo();
+                      final shot = _evaluateCurrentShot(nowMs);
+                      return Center(
+                        child: AspectRatio(
+                          aspectRatio: frameDisplayAspect(frame),
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              Texture(textureId: textureId),
+                              IgnorePointer(
+                                child: CustomPaint(
+                                  painter: _DuelOverlayPainter(
+                                    frame: frame,
+                                    duel: d,
+                                    myId: _c.id,
+                                    tracker: _vision.markerTracker,
+                                    reticleColor: lock.$3
+                                        ? lock.$2
+                                        : Color(_blaster.colorArgb),
+                                    lockedMarkerId:
+                                        lock.$3 ? shot.targetId : null,
+                                    hitmarker: nowMs < _hitmarkerUntilMs,
+                                    aimHeld: _aimHeld,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  );
                 },
-              ),
-            ),
-            IgnorePointer(
-              child: ValueListenableBuilder<VisionFrame>(
-                valueListenable: _vision.frameNotifier,
-                builder: (_, frame, __) => CustomPaint(
-                  painter: _DuelOverlayPainter(
-                    frame: frame,
-                    duel: d,
-                    myId: _c.id,
-                    reticleColor: _lockInfo().$3
-                        ? const Color(0xFF34FFA0)
-                        : Color(_blaster.colorArgb),
-                    hitmarker: nowMs < _hitmarkerUntilMs,
-                    aimHeld: _aimHeld,
-                  ),
-                ),
               ),
             ),
             // Hit-direction arc (red, points where damage came from).
@@ -1240,14 +1277,18 @@ class _DuelOverlayPainter extends CustomPainter {
     required this.frame,
     required this.duel,
     required this.myId,
+    required this.tracker,
     required this.reticleColor,
+    this.lockedMarkerId,
     this.hitmarker = false,
     this.aimHeld = false,
   });
   final VisionFrame frame;
   final DuelMatch? duel;
   final int myId;
+  final MarkerTracker tracker;
   final Color reticleColor;
+  final int? lockedMarkerId;
   final bool hitmarker;
   final bool aimHeld;
 
@@ -1255,7 +1296,7 @@ class _DuelOverlayPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final cx = size.width * 0.5;
     final cy = size.height * 0.5;
-    final r = aimHeld ? 13.0 : 24.0; // AIM hold steadies/shrinks crosshair
+    final r = aimHeld ? 13.0 : 22.0; // AIM hold steadies/shrinks crosshair
     final reticle = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = aimHeld ? 3 : 2
@@ -1263,6 +1304,11 @@ class _DuelOverlayPainter extends CustomPainter {
     canvas.drawCircle(Offset(cx, cy), r, reticle);
     canvas.drawLine(Offset(cx - r - 10, cy), Offset(cx + r + 10, cy), reticle);
     canvas.drawLine(Offset(cx, cy - r - 10), Offset(cx, cy + r + 10), reticle);
+    canvas.drawCircle(
+      Offset(cx, cy),
+      2.5,
+      Paint()..color = reticleColor,
+    );
     if (hitmarker) {
       final hm = Paint()
         ..style = PaintingStyle.stroke
@@ -1274,8 +1320,33 @@ class _DuelOverlayPainter extends CustomPainter {
       }
     }
 
-    // v8: outline detected persons so the player sees the gate working.
+    // Draw detected person silhouettes / exact segment capsules so players
+    // see the true hittable body area (no phantom hits in empty air).
     for (final person in frame.persons) {
+      if (!person.isValid) continue;
+      final hitNow = person.containsCrosshair();
+      final boxColor = hitNow
+          ? (person.crosshairOnHead
+              ? const Color(0xFFFF4D2E)
+              : const Color(0xFF34FFA0))
+          : const Color(0x8838BDF8);
+      if (person.segments.isNotEmpty) {
+        for (final seg in person.segments) {
+          final p1 = Offset(seg.x1 * size.width, seg.y1 * size.height);
+          final p2 = Offset(seg.x2 * size.width, seg.y2 * size.height);
+          final strokeW =
+              (seg.radius * 2 * math.min(size.width, size.height)).clamp(6.0, 96.0);
+          canvas.drawLine(
+            p1,
+            p2,
+            Paint()
+              ..style = PaintingStyle.stroke
+              ..strokeCap = StrokeCap.round
+              ..strokeWidth = strokeW
+              ..color = boxColor.withValues(alpha: hitNow ? 0.28 : 0.16),
+          );
+        }
+      }
       final rect = Rect.fromLTRB(
         person.left * size.width,
         person.top * size.height,
@@ -1283,20 +1354,36 @@ class _DuelOverlayPainter extends CustomPainter {
         person.bottom * size.height,
       );
       canvas.drawRRect(
-        RRect.fromRectAndRadius(rect, const Radius.circular(10)),
+        RRect.fromRectAndRadius(rect, const Radius.circular(8)),
         Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 2.5
-          ..color = const Color(0xFF34FFA0),
+          ..strokeWidth = hitNow ? 2.5 : 1.5
+          ..color = boxColor,
       );
+      if (person.headX >= 0 && person.headY >= 0) {
+        final headR = (person.height * 0.14).clamp(0.035, 0.085) *
+            math.min(size.width, size.height);
+        canvas.drawCircle(
+          Offset(person.headX * size.width, person.headY * size.height),
+          headR,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.5
+            ..color = person.crosshairOnHead
+                ? const Color(0xFFFF4D2E)
+                : boxColor.withValues(alpha: 0.7),
+        );
+      }
       final tp = TextPainter(
-        text: const TextSpan(
-          text: 'PERSON',
+        text: TextSpan(
+          text: hitNow
+              ? (person.crosshairOnHead ? 'HEAD' : 'BODY')
+              : 'PERSON',
           style: TextStyle(
-            color: Color(0xFF34FFA0),
+            color: boxColor,
             fontSize: 10,
             fontWeight: FontWeight.w900,
-            backgroundColor: Color(0xAA000000),
+            backgroundColor: const Color(0xAA000000),
           ),
         ),
         textDirection: TextDirection.ltr,
@@ -1306,6 +1393,26 @@ class _DuelOverlayPainter extends CustomPainter {
 
     final me = duel?.player(myId);
     for (final det in frame.markers) {
+      final reg = tracker.activeTarget(det.id);
+      if (reg != null && reg.role == MarkerRole.cover) {
+        final quad = markerDisplayQuad(det, frame.rotationDeg);
+        if (quad.length == 4) {
+          final path = Path()
+            ..moveTo(quad[0].$1 * size.width, quad[0].$2 * size.height)
+            ..lineTo(quad[1].$1 * size.width, quad[1].$2 * size.height)
+            ..lineTo(quad[2].$1 * size.width, quad[2].$2 * size.height)
+            ..lineTo(quad[3].$1 * size.width, quad[3].$2 * size.height)
+            ..close();
+          canvas.drawPath(
+            path,
+            Paint()
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 2.5
+              ..color = const Color(0xFFFACC15),
+          );
+        }
+        continue;
+      }
       if (det.id > 3) continue;
       final enemy = duel?.player(det.id);
       final isMe = det.id == myId;
@@ -1315,23 +1422,43 @@ class _DuelOverlayPainter extends CustomPainter {
           enemy != null &&
           enemy.team >= 0 &&
           enemy.team == me.team;
+      final isLocked = lockedMarkerId == det.id;
       final color = isMe
           ? const Color(0xFF38BDF8)
           : isTeammate
               ? const Color(0xFF4ADE80)
-              : (enemy?.alive ?? true)
-                  ? Colors.redAccent
-                  : const Color(0xFF94A3B8);
+              : isLocked
+                  ? const Color(0xFF34FFA0)
+                  : (enemy?.alive ?? true)
+                      ? Colors.redAccent
+                      : const Color(0xFF94A3B8);
       final (tx, ty) =
           transformNormalizedPoint(det.cx, det.cy, frame.rotationDeg);
       final center = Offset(tx * size.width, ty * size.height);
-      canvas.drawCircle(
-          center,
-          34,
+      final quad = markerDisplayQuad(det, frame.rotationDeg);
+      if (quad.length == 4) {
+        final path = Path()
+          ..moveTo(quad[0].$1 * size.width, quad[0].$2 * size.height)
+          ..lineTo(quad[1].$1 * size.width, quad[1].$2 * size.height)
+          ..lineTo(quad[2].$1 * size.width, quad[2].$2 * size.height)
+          ..lineTo(quad[3].$1 * size.width, quad[3].$2 * size.height)
+          ..close();
+        canvas.drawPath(
+          path,
           Paint()
             ..style = PaintingStyle.stroke
-            ..strokeWidth = 3
-            ..color = color);
+            ..strokeWidth = isLocked ? 3.5 : 2.5
+            ..color = color,
+        );
+      } else {
+        canvas.drawCircle(
+            center,
+            18,
+            Paint()
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 2.5
+              ..color = color);
+      }
       final label = isMe
           ? 'YOU #${det.id}'
           : '${enemy?.name ?? 'Player ${det.id}'} #${det.id} '
@@ -1348,11 +1475,11 @@ class _DuelOverlayPainter extends CustomPainter {
         ),
         textDirection: TextDirection.ltr,
       )..layout();
-      tp.paint(canvas, Offset(center.dx - tp.width / 2, center.dy - 58));
+      tp.paint(canvas, Offset(center.dx - tp.width / 2, center.dy - 46));
       if (!isMe && enemy != null) {
         const w = 76.0;
         final left = center.dx - w / 2;
-        final top = center.dy - 42;
+        final top = center.dy - 30;
         canvas.drawRect(Rect.fromLTWH(left, top, w, 8),
             Paint()..color = const Color(0xAA000000));
         canvas.drawRect(
@@ -1369,6 +1496,8 @@ class _DuelOverlayPainter extends CustomPainter {
       old.frame != frame ||
       old.duel != duel ||
       old.myId != myId ||
+      old.reticleColor != reticleColor ||
+      old.lockedMarkerId != lockedMarkerId ||
       old.hitmarker != hitmarker ||
       old.aimHeld != aimHeld;
 }

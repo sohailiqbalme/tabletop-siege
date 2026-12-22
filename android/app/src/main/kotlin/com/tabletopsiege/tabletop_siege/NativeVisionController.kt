@@ -65,6 +65,7 @@ class NativeVisionController(
     @Volatile private var poseDetector: PoseDetector? = null
     @Volatile private var poseInFlight: Boolean = false
     @Volatile private var lastPersons: List<Map<String, Any>> = emptyList()
+    @Volatile private var lastPersonsTimestampMs: Long = 0L
     @Volatile private var personDetectionAvailable: Boolean = false
     private var smoothedFps: Double = 0.0
     private var lastFrameEmitMs: Long = 0L
@@ -345,6 +346,7 @@ class NativeVisionController(
                     "nativeAvailable" to (handle != 0L),
                     "markers" to markers,
                     "persons" to lastPersons,
+                    "personsTimestampMs" to lastPersonsTimestampMs,
                     "personDetectionAvailable" to personDetectionAvailable,
                     "timestampMs" to now,
                 )
@@ -369,6 +371,7 @@ class NativeVisionController(
                         .addOnSuccessListener { pose ->
                             try {
                                 lastPersons = poseToPersons(pose, w, h, rot)
+                                lastPersonsTimestampMs = SystemClock.elapsedRealtime()
                             } catch (_: Throwable) {
                             }
                         }
@@ -432,9 +435,9 @@ class NativeVisionController(
             if (y > maxY) maxY = y
             confSum += lm.inFrameLikelihood
         }
-        // Expand a little: landmarks sit inside the body silhouette.
-        val padX = 0.06
-        val padY = 0.05
+        // Tight body padding so empty air around a person does not register as a hit.
+        val padX = 0.02
+        val padY = 0.015
         val headTypes = setOf(
             com.google.mlkit.vision.pose.PoseLandmark.NOSE,
             com.google.mlkit.vision.pose.PoseLandmark.LEFT_EYE,
@@ -447,6 +450,60 @@ class NativeVisionController(
             else head.map { it.position.x / uprightW }.average()
         val headY = if (head.isEmpty()) -1.0
             else head.map { it.position.y / uprightH }.average()
+
+        // Build anatomical capsule segments (torso, head, arms, legs) for exact
+        // silhouette collision so empty air between outstretched limbs misses.
+        fun lmPt(type: Int): Pair<Double, Double>? {
+            val lm = pose.getPoseLandmark(type) ?: return null
+            if (lm.inFrameLikelihood <= 0.5f) return null
+            return Pair(lm.position.x / uprightW, lm.position.y / uprightH)
+        }
+        val lShoulder = lmPt(com.google.mlkit.vision.pose.PoseLandmark.LEFT_SHOULDER)
+        val rShoulder = lmPt(com.google.mlkit.vision.pose.PoseLandmark.RIGHT_SHOULDER)
+        val lHip = lmPt(com.google.mlkit.vision.pose.PoseLandmark.LEFT_HIP)
+        val rHip = lmPt(com.google.mlkit.vision.pose.PoseLandmark.RIGHT_HIP)
+        val shoulderWidth = if (lShoulder != null && rShoulder != null) {
+            kotlin.math.hypot(lShoulder.first - rShoulder.first, lShoulder.second - rShoulder.second)
+        } else {
+            (maxX - minX) * 0.45
+        }.coerceIn(0.05, 0.45)
+
+        val segments = ArrayList<Map<String, Any>>()
+        fun addSeg(a: Pair<Double, Double>?, b: Pair<Double, Double>?, r: Double) {
+            if (a == null || b == null) return
+            segments.add(
+                mapOf(
+                    "x1" to a.first,
+                    "y1" to a.second,
+                    "x2" to b.first,
+                    "y2" to b.second,
+                    "r" to r.coerceIn(0.015, 0.20),
+                )
+            )
+        }
+        if (headX >= 0 && headY >= 0) {
+            val headPt = Pair(headX, headY)
+            addSeg(headPt, headPt, (shoulderWidth * 0.34).coerceIn(0.03, 0.09))
+        }
+        // Central torso spine capsule spans shoulders to hips.
+        if (lShoulder != null && rShoulder != null && lHip != null && rHip != null) {
+            val midShoulder = Pair((lShoulder.first + rShoulder.first) * 0.5, (lShoulder.second + rShoulder.second) * 0.5)
+            val midHip = Pair((lHip.first + rHip.first) * 0.5, (lHip.second + rHip.second) * 0.5)
+            addSeg(midShoulder, midHip, (shoulderWidth * 0.52).coerceIn(0.04, 0.18))
+            addSeg(lShoulder, rShoulder, (shoulderWidth * 0.18).coerceIn(0.02, 0.07))
+            addSeg(lHip, rHip, (shoulderWidth * 0.20).coerceIn(0.02, 0.08))
+        }
+        val limbR = (shoulderWidth * 0.14).coerceIn(0.018, 0.06)
+        val legR = (shoulderWidth * 0.18).coerceIn(0.022, 0.08)
+        addSeg(lShoulder, lmPt(com.google.mlkit.vision.pose.PoseLandmark.LEFT_ELBOW), limbR)
+        addSeg(lmPt(com.google.mlkit.vision.pose.PoseLandmark.LEFT_ELBOW), lmPt(com.google.mlkit.vision.pose.PoseLandmark.LEFT_WRIST), limbR)
+        addSeg(rShoulder, lmPt(com.google.mlkit.vision.pose.PoseLandmark.RIGHT_ELBOW), limbR)
+        addSeg(lmPt(com.google.mlkit.vision.pose.PoseLandmark.RIGHT_ELBOW), lmPt(com.google.mlkit.vision.pose.PoseLandmark.RIGHT_WRIST), limbR)
+        addSeg(lHip, lmPt(com.google.mlkit.vision.pose.PoseLandmark.LEFT_KNEE), legR)
+        addSeg(lmPt(com.google.mlkit.vision.pose.PoseLandmark.LEFT_KNEE), lmPt(com.google.mlkit.vision.pose.PoseLandmark.LEFT_ANKLE), legR)
+        addSeg(rHip, lmPt(com.google.mlkit.vision.pose.PoseLandmark.RIGHT_KNEE), legR)
+        addSeg(lmPt(com.google.mlkit.vision.pose.PoseLandmark.RIGHT_KNEE), lmPt(com.google.mlkit.vision.pose.PoseLandmark.RIGHT_ANKLE), legR)
+
         return listOf(
             mapOf(
                 "left" to (minX - padX).coerceIn(0.0, 1.0),
@@ -456,6 +513,7 @@ class NativeVisionController(
                 "headX" to headX,
                 "headY" to headY,
                 "confidence" to (confSum / landmarks.size),
+                "segments" to segments,
             )
         )
     }
@@ -488,6 +546,7 @@ class NativeVisionController(
         poseDetector = null
         poseInFlight = false
         lastPersons = emptyList()
+        lastPersonsTimestampMs = 0L
         lastAnalyzedMs = 0L
         lastFrameEmitMs = 0L
         smoothedFps = 0.0

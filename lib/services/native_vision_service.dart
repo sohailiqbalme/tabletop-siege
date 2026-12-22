@@ -92,6 +92,7 @@ class VisionFrame {
     required this.timestampMs,
     this.persons = const <PersonBox>[],
     this.personDetectionAvailable = false,
+    this.personsTimestampMs = 0,
   });
 
   final int frameWidth;
@@ -103,9 +104,12 @@ class VisionFrame {
   final List<DetectedMarker> markers;
   final int timestampMs;
 
-  /// ML Kit pose detections (display-normalized), v8 person gate.
+  /// ML Kit pose detections (display-normalized), v8/v10 person gate.
   final List<PersonBox> persons;
   final bool personDetectionAvailable;
+
+  /// Timestamp (same clock domain as [timestampMs]) when [persons] was last updated.
+  final int personsTimestampMs;
 
   static const VisionFrame empty = VisionFrame(
     frameWidth: 640,
@@ -140,6 +144,23 @@ class VisionFrame {
         if (item is Map<Object?, Object?>) {
           double pd(String k) =>
               item[k] is num ? (item[k] as num).toDouble() : 0.0;
+          final rawSegments = item['segments'];
+          final segments = <BodySegment>[];
+          if (rawSegments is List<Object?>) {
+            for (final seg in rawSegments) {
+              if (seg is Map<Object?, Object?>) {
+                double sd(String k) =>
+                    seg[k] is num ? (seg[k] as num).toDouble() : 0.0;
+                segments.add(BodySegment(
+                  x1: sd('x1'),
+                  y1: sd('y1'),
+                  x2: sd('x2'),
+                  y2: sd('y2'),
+                  radius: sd('r'),
+                ));
+              }
+            }
+          }
           persons.add(PersonBox(
             left: pd('left'),
             top: pd('top'),
@@ -148,6 +169,7 @@ class VisionFrame {
             headX: item['headX'] is num ? pd('headX') : -1,
             headY: item['headY'] is num ? pd('headY') : -1,
             confidence: pd('confidence'),
+            segments: segments,
           ));
         }
       }
@@ -164,6 +186,7 @@ class VisionFrame {
       timestampMs: i('timestampMs', 0),
       persons: persons,
       personDetectionAvailable: map['personDetectionAvailable'] == true,
+      personsTimestampMs: i('personsTimestampMs', 0),
     );
   }
 }
@@ -215,9 +238,27 @@ class NativeVisionService {
   bool _disposed = false;
   bool _nativeAvailable = false;
   int _lastEventMs = 0;
+  int _lastFrameWallMs = 0;
+  int _lastPersonsSourceTs = 0;
+  int _lastPersonsWallMs = 0;
   Timer? _staleTimer;
 
   bool get nativeAvailable => _nativeAvailable;
+
+  /// Wall-clock timestamp (ms since epoch) when the latest frame was ingested.
+  /// Avoids comparing Dart wall time against Android `elapsedRealtime()`.
+  int get lastFrameWallMs => _lastFrameWallMs;
+
+  /// Wall-clock timestamp (ms since epoch) when ML Kit persons were last updated.
+  int get lastPersonsWallMs => _lastPersonsWallMs;
+
+  /// Age in ms of the latest camera frame, or `null` if no frame has arrived yet.
+  int? frameAgeMs(int nowWallMs) =>
+      _lastFrameWallMs <= 0 ? null : nowWallMs - _lastFrameWallMs;
+
+  /// Age in ms of the latest non-empty ML Kit person update, or `null`.
+  int? personsAgeMs(int nowWallMs) =>
+      _lastPersonsWallMs <= 0 ? null : nowWallMs - _lastPersonsWallMs;
 
   void _registerDefaultSessionMarkers() {
     markerTracker
@@ -353,12 +394,22 @@ class NativeVisionService {
 
   /// Processes a parsed detection frame (also exposed for deterministic unit tests).
   void ingestFrame(VisionFrame frame) {
-    final int now = frame.timestampMs > 0
-        ? frame.timestampMs
-        : DateTime.now().millisecondsSinceEpoch;
+    final int wallNow = DateTime.now().millisecondsSinceEpoch;
+    final int now = frame.timestampMs > 0 ? frame.timestampMs : wallNow;
     // Reject strictly stale out-of-order frames.
     if (_lastEventMs > 0 && now < _lastEventMs) return;
     _lastEventMs = now;
+    _lastFrameWallMs = wallNow;
+    if (frame.personsTimestampMs > 0) {
+      if (frame.personsTimestampMs != _lastPersonsSourceTs) {
+        _lastPersonsSourceTs = frame.personsTimestampMs;
+        _lastPersonsWallMs = frame.persons.isNotEmpty ? wallNow : 0;
+      }
+    } else if (frame.persons.isNotEmpty) {
+      _lastPersonsWallMs = wallNow;
+    } else {
+      _lastPersonsWallMs = 0;
+    }
     _nativeAvailable = frame.nativeAvailable;
 
     // Deduplicate identical marker IDs within one frame, keeping highest margin.

@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../game/arena_calibration.dart';
 import '../game/blaster.dart';
+import '../game/camera_shot_validator.dart';
 import '../game/cover.dart';
 import '../game/duel.dart';
 import '../game/game_mode.dart';
@@ -196,6 +197,22 @@ class _MarkerArScreenState extends State<MarkerArScreen>
     _sfx('siege/select.wav', volume: 0.6);
   }
 
+  CameraShotResult _evaluateCurrentShot(int nowMs) {
+    final frame = _vision.frameNotifier.value;
+    return CameraShotValidator.evaluate(
+      frame: frame,
+      tracker: _vision.markerTracker,
+      frameAgeMs: _vision.frameAgeMs(nowMs),
+      trackingState: frame.markers.isNotEmpty
+          ? _vision.trackingManager.state
+          : null,
+      registry: _registry,
+      arenaObstacles: _arena.obstacles,
+      personsAgeMs: _vision.personsAgeMs(nowMs),
+      allowTaglessPerson: false,
+    );
+  }
+
   void _fireAtTarget() {
     if (_paused || _ended || _reloading) return;
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -209,83 +226,72 @@ class _MarkerArScreenState extends State<MarkerArScreen>
     _ammo = math.max(0, _ammo - 1);
     _sfx('fire.wav', volume: 0.9);
 
-    final frame = _vision.frameNotifier.value;
-    final tracker = _vision.markerTracker;
-    DetectedMarker? target;
-    double bestCenterDist = double.infinity;
-    double targetCenterY = 0.5;
-
-    for (final det in frame.markers) {
-      final reg = tracker.activeTarget(det.id);
-      if (reg == null || reg.role != MarkerRole.player) continue;
-      final (dxPt, dyPt) =
-          transformNormalizedPoint(det.cx, det.cy, frame.rotationDeg);
-      final dx = dxPt - 0.5;
-      final dy = dyPt - 0.5;
-      final d = math.sqrt(dx * dx + dy * dy);
-      final aimRadius = 0.22 + (_blaster.hitBonusDegrees * 0.015);
-      if (d < aimRadius && d < bestCenterDist) {
-        bestCenterDist = d;
-        target = det;
-        targetCenterY = dyPt;
+    final result = _evaluateCurrentShot(now);
+    if (!result.isHit || result.targetId == null) {
+      if (result.outcome == CameraShotOutcome.occludedByCover) {
+        _sfx('siege/armor.wav', volume: 0.75);
+        setState(() {
+          _blocked++;
+          _feedback =
+              'OCCLUDED BY COVER in front of #${result.targetId ?? '?'}!';
+        });
+        return;
       }
-    }
-
-    if (target == null) {
-      setState(() => _feedback =
+      final msg = switch (result.outcome) {
+        CameraShotOutcome.friendlyTarget =>
+          'FRIENDLY — hold fire, teammate!',
+        CameraShotOutcome.unregisteredTarget =>
+          'IGNORED — unregistered or expired marker!',
+        CameraShotOutcome.unrelatedPerson =>
+          'MISS — unrelated person, aim at opponent marker!',
+        CameraShotOutcome.staleTracking =>
+          'TARGET LOST — Tracking unavailable (not cover).',
+        CameraShotOutcome.notOpponent =>
+          'MISS — aim directly at an opponent!',
+        CameraShotOutcome.noTarget ||
+        CameraShotOutcome.occludedByCover ||
+        CameraShotOutcome.confirmedHit =>
           _vision.trackingManager.state == TrackingState.lost
               ? 'TARGET LOST — Tracking unavailable (not cover).'
-              : 'No registered player tag (ID 0 or 1) in reticle.');
-      return;
-    }
-
-    // Check Level 2 registered cover occlusion along the line of sight.
-    bool occluded = false;
-    for (final det in frame.markers) {
-      final reg = tracker.activeTarget(det.id);
-      if (reg == null || reg.role != MarkerRole.cover) continue;
-      final sameLine = (det.yawDeg - target.yawDeg).abs() < 14.0 &&
-          (det.pitchDeg - target.pitchDeg).abs() < 14.0;
-      if (sameLine && det.distMeters > 0 && det.distMeters < target.distMeters) {
-        occluded = true;
-        break;
-      }
-    }
-
-    if (occluded) {
-      _sfx('siege/armor.wav', volume: 0.75);
-      setState(() {
-        _blocked++;
-        _feedback = 'OCCLUDED BY COVER in front of #${target!.id}!';
-      });
+              : 'MISS — aim directly inside a valid opponent tag/body.',
+      };
+      setState(() => _feedback = msg);
       return;
     }
 
     _sfx('hit.wav', volume: 0.85);
     if (_prefs.haptic) HapticFeedback.lightImpact();
 
-    final headshot = isHeadshotAim(targetCenterY);
+    final targetId = result.targetId!;
+    final headshot = result.headshot;
     final gunDamage = _blaster.duelDamageAt(
-        headshot: headshot,
-        distanceMeters: target.distMeters > 0 ? target.distMeters : null);
-    final killShot =
-        _duel.isKillShot(target.id, headshot: headshot, damageOverride: gunDamage);
-    final damage =
-        _duel.applyShot(target.id, headshot: headshot, damageOverride: gunDamage);
+      headshot: headshot,
+      distanceMeters: result.distanceMeters,
+    );
+    final killShot = _duel.isKillShot(
+      targetId,
+      headshot: headshot,
+      damageOverride: gunDamage,
+    );
+    final damage = _duel.applyShot(
+      targetId,
+      headshot: headshot,
+      damageOverride: gunDamage,
+    );
     final pts = damage;
     setState(() {
       _hits++;
-      _lastTargetId = target!.id;
+      _lastTargetId = targetId;
       _score += pts;
-      if (target.id.isEven) {
+      if (targetId.isEven) {
         _bravoScore += pts;
       } else {
         _alphaScore += pts;
       }
       _feedback = killShot
-          ? 'KILL! ${headshot ? 'HEADSHOT ' : ''}Player #${target.id} down • Kills ${_duel.kills}'
-          : '${headshot ? 'HEADSHOT' : 'HIT'} #${target.id} -$damage HP • '
-              'Opponent HP ${_duel.hpOf(target.id)}/100';
+          ? 'KILL! ${headshot ? 'HEADSHOT ' : ''}Player #$targetId down • Kills ${_duel.kills}'
+          : '${headshot ? 'HEADSHOT' : 'HIT'} #$targetId -$damage HP • '
+              'Opponent HP ${_duel.hpOf(targetId)}/100';
       final limit = widget.mode.defaultScoreLimit;
       if (widget.mode == GameMode.cameraArDuel && killShot) {
         _ended = true;
@@ -416,36 +422,66 @@ class _MarkerArScreenState extends State<MarkerArScreen>
           ValueListenableBuilder<int?>(
             valueListenable: _vision.textureIdNotifier,
             builder: (_, textureId, __) {
-              if (textureId == null) return const _VisionFallbackGrid();
+              if (textureId == null) {
+                return Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    const _VisionFallbackGrid(),
+                    IgnorePointer(
+                      child: ValueListenableBuilder<VisionFrame>(
+                        valueListenable: _vision.frameNotifier,
+                        builder: (_, frame, __) {
+                          final shot = _evaluateCurrentShot(
+                              DateTime.now().millisecondsSinceEpoch);
+                          return CustomPaint(
+                            painter: _MarkerOverlayPainter(
+                              frame: frame,
+                              showUnknown: _showUnknown,
+                              tracker: _vision.markerTracker,
+                              reticleColor: shot.isHit
+                                  ? const Color(0xFF34FFA0)
+                                  : Color(_blaster.colorArgb),
+                              lockedId: shot.isHit ? shot.targetId : null,
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                );
+              }
               return ValueListenableBuilder<VisionFrame>(
                 valueListenable: _vision.frameNotifier,
                 builder: (_, frame, ___) {
-                  final rot = frame.rotationDeg;
-                  final aspect = (rot == 90 || rot == 270)
-                      ? frame.frameHeight / math.max(1, frame.frameWidth)
-                      : frame.frameWidth / math.max(1, frame.frameHeight);
+                  final shot = _evaluateCurrentShot(
+                      DateTime.now().millisecondsSinceEpoch);
                   return Center(
                     child: AspectRatio(
-                      aspectRatio: aspect.clamp(0.4, 2.5),
-                      child: Texture(textureId: textureId),
+                      aspectRatio: frameDisplayAspect(frame),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Texture(textureId: textureId),
+                          IgnorePointer(
+                            child: CustomPaint(
+                              painter: _MarkerOverlayPainter(
+                                frame: frame,
+                                showUnknown: _showUnknown,
+                                tracker: _vision.markerTracker,
+                                reticleColor: shot.isHit
+                                    ? const Color(0xFF34FFA0)
+                                    : Color(_blaster.colorArgb),
+                                lockedId: shot.isHit ? shot.targetId : null,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   );
                 },
               );
             },
-          ),
-          IgnorePointer(
-            child: ValueListenableBuilder<VisionFrame>(
-              valueListenable: _vision.frameNotifier,
-              builder: (_, frame, __) => CustomPaint(
-                painter: _MarkerOverlayPainter(
-                  frame: frame,
-                  showUnknown: _showUnknown,
-                  tracker: _vision.markerTracker,
-                  reticleColor: Color(_blaster.colorArgb),
-                ),
-              ),
-            ),
           ),
           SafeArea(
             child: Padding(
@@ -684,12 +720,14 @@ class _MarkerOverlayPainter extends CustomPainter {
     required this.showUnknown,
     required this.tracker,
     required this.reticleColor,
+    this.lockedId,
   });
 
   final VisionFrame frame;
   final bool showUnknown;
   final MarkerTracker tracker;
   final Color reticleColor;
+  final int? lockedId;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -697,19 +735,22 @@ class _MarkerOverlayPainter extends CustomPainter {
     final cy = size.height * 0.5;
     final reticlePaint = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 2
+      ..strokeWidth = lockedId != null ? 3 : 2
       ..color = reticleColor;
-    canvas.drawCircle(Offset(cx, cy), 22, reticlePaint);
-    canvas.drawLine(Offset(cx - 32, cy), Offset(cx + 32, cy), reticlePaint);
-    canvas.drawLine(Offset(cx, cy - 32), Offset(cx, cy + 32), reticlePaint);
+    canvas.drawCircle(Offset(cx, cy), 18, reticlePaint);
+    canvas.drawLine(Offset(cx - 28, cy), Offset(cx + 28, cy), reticlePaint);
+    canvas.drawLine(Offset(cx, cy - 28), Offset(cx, cy + 28), reticlePaint);
+    canvas.drawCircle(Offset(cx, cy), 2.5, Paint()..color = reticleColor);
 
     for (final det in frame.markers) {
       if (!det.registered && !showUnknown) continue;
       final reg = tracker.activeTarget(det.id);
+      final isLocked = lockedId == det.id;
       final Color color = !det.registered
           ? Colors.redAccent
           : switch (reg?.role) {
-              MarkerRole.player => const Color(0xFF34FFA0),
+              MarkerRole.player =>
+                isLocked ? const Color(0xFF34FFA0) : const Color(0xFF22D3EE),
               MarkerRole.cover => const Color(0xFFFACC15),
               MarkerRole.anchor => const Color(0xFF38BDF8),
               null => Colors.redAccent,
@@ -717,15 +758,11 @@ class _MarkerOverlayPainter extends CustomPainter {
 
       final outline = Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = det.registered ? 3.0 : 1.5
+        ..strokeWidth = isLocked ? 4.0 : (det.registered ? 3.0 : 1.5)
         ..color = color;
 
-      if (det.corners.length == 8) {
-        final pts = [
-          for (int i = 0; i < 8; i += 2)
-            transformNormalizedPoint(
-                det.corners[i], det.corners[i + 1], frame.rotationDeg)
-        ];
+      final pts = markerDisplayQuad(det, frame.rotationDeg);
+      if (pts.length == 4) {
         final path = Path()
           ..moveTo(pts[0].$1 * size.width, pts[0].$2 * size.height)
           ..lineTo(pts[1].$1 * size.width, pts[1].$2 * size.height)
@@ -740,7 +777,9 @@ class _MarkerOverlayPainter extends CustomPainter {
       final tp = TextPainter(
         text: TextSpan(
           text: det.registered
-              ? '#${det.id} ${det.distMeters.toStringAsFixed(1)}m'
+              ? (isLocked
+                  ? 'LOCKED #${det.id} ${det.distMeters.toStringAsFixed(1)}m'
+                  : '#${det.id} ${det.distMeters.toStringAsFixed(1)}m')
               : '#${det.id} UNK',
           style: TextStyle(
             color: color,
@@ -762,5 +801,6 @@ class _MarkerOverlayPainter extends CustomPainter {
   bool shouldRepaint(covariant _MarkerOverlayPainter oldDelegate) =>
       oldDelegate.frame != frame ||
       oldDelegate.showUnknown != showUnknown ||
-      oldDelegate.reticleColor != reticleColor;
+      oldDelegate.reticleColor != reticleColor ||
+      oldDelegate.lockedId != lockedId;
 }
