@@ -50,6 +50,8 @@ dependencies {
     implementation("androidx.camera:camera-core:$cameraXVersion")
     implementation("androidx.camera:camera-camera2:$cameraXVersion")
     implementation("androidx.camera:camera-lifecycle:$cameraXVersion")
+    // ML Kit pose detection (bundled model, on-device): v8 person gate.
+    implementation("com.google.mlkit:pose-detection:18.0.0-beta5")
 }
 
 kotlin {
