@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import '../game/person_gate.dart';
 import 'device_capability.dart';
 import 'marker_tracker.dart';
 import 'tracking_manager.dart';
@@ -89,6 +90,8 @@ class VisionFrame {
     required this.nativeAvailable,
     required this.markers,
     required this.timestampMs,
+    this.persons = const <PersonBox>[],
+    this.personDetectionAvailable = false,
   });
 
   final int frameWidth;
@@ -99,6 +102,10 @@ class VisionFrame {
   final bool nativeAvailable;
   final List<DetectedMarker> markers;
   final int timestampMs;
+
+  /// ML Kit pose detections (display-normalized), v8 person gate.
+  final List<PersonBox> persons;
+  final bool personDetectionAvailable;
 
   static const VisionFrame empty = VisionFrame(
     frameWidth: 640,
@@ -126,6 +133,26 @@ class VisionFrame {
       }
     }
 
+    final rawPersons = map['persons'];
+    final persons = <PersonBox>[];
+    if (rawPersons is List<Object?>) {
+      for (final item in rawPersons) {
+        if (item is Map<Object?, Object?>) {
+          double pd(String k) =>
+              item[k] is num ? (item[k] as num).toDouble() : 0.0;
+          persons.add(PersonBox(
+            left: pd('left'),
+            top: pd('top'),
+            right: pd('right'),
+            bottom: pd('bottom'),
+            headX: item['headX'] is num ? pd('headX') : -1,
+            headY: item['headY'] is num ? pd('headY') : -1,
+            confidence: pd('confidence'),
+          ));
+        }
+      }
+    }
+
     return VisionFrame(
       frameWidth: i('frameW', 640),
       frameHeight: i('frameH', 480),
@@ -135,6 +162,8 @@ class VisionFrame {
       nativeAvailable: map['nativeAvailable'] == true,
       markers: markers,
       timestampMs: i('timestampMs', 0),
+      persons: persons,
+      personDetectionAvailable: map['personDetectionAvailable'] == true,
     );
   }
 }
