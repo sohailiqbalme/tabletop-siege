@@ -387,3 +387,19 @@ screen edge; (2) firing anywhere damaged the opponent.
 - test/person_gate_test.dart: gate logic (hit/headshot/no-target/
   not-opponent/marker) + 360x800 HUD layout. 124 tests pass excl.
   network_test.dart (VM UDP), analyze clean.
+
+## v9 — launch crash fix (v8 crashed on tap-to-open)
+- Root-cause hypothesis: ML Kit/Firebase auto-init ContentProviders run
+  before MainActivity; with R8 minify+shrink on and no keep rules,
+  reflection-loaded ML Kit registrars break -> launch crash. Pose code
+  itself was already lazy/guarded, so crash was at provider init.
+- Fix: removed MlKitInitProvider + FirebaseInitProvider from manifest
+  (tools:node="remove"); ML Kit initialized manually via
+  MlKit.initialize() in try/catch only when duel camera starts.
+- Release minify/shrink disabled; proguard-rules.pro added with ML Kit/
+  Firebase keep rules for future re-enable.
+- MainActivity vision controller creation + dispose guarded try/catch;
+  NativeVisionController.onMethodCall fully guarded.
+- Added com.google.mlkit.vision.DEPENDENCIES=pose meta-data.
+- App must launch even if ML Kit totally fails; person gate degrades
+  to marker/heading with HUD notice. v8 HUD + person gate kept.
