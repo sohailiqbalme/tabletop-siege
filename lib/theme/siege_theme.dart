@@ -228,7 +228,7 @@ class _BackdropPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     canvas.drawRect(
       Offset.zero & size,
-      const Paint()..color = SiegeColors.bg,
+      Paint()..color = SiegeColors.bg,
     );
     // Subtle top-right radial glow.
     final glowRect = Offset.zero & size;
