@@ -39,8 +39,14 @@ android {
         release {
             // Replace with your release keystore for Play Store distribution.
             signingConfig = signingConfigs.getByName("debug")
-            isMinifyEnabled = true
-            isShrinkResources = true
+            // v9 crash fix: R8 minify/shrink + ML Kit reflection = launch
+            // crash on device. Disabled for release reliability (course APK).
+            isMinifyEnabled = false
+            isShrinkResources = false
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
         }
     }
 }
