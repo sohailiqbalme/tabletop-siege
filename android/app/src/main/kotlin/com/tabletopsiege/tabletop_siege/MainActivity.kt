@@ -17,7 +17,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
-        visionController = NativeVisionController(this, engine)
+        visionController = try { NativeVisionController(this, engine) } catch (_: Throwable) { null }
         val prefs = getSharedPreferences("controls", MODE_PRIVATE)
         val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
 
@@ -112,7 +112,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
-        visionController?.dispose()
+        try { visionController?.dispose() } catch (_: Throwable) {}
         visionController = null
         try {
             if (multicastLock?.isHeld == true) {

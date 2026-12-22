@@ -110,6 +110,7 @@ class NativeVisionController(
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+      try {
         when (call.method) {
             "isNativeAvailable" -> result.success(nativeLibraryLoaded)
             "start" -> {
@@ -143,6 +144,9 @@ class NativeVisionController(
             }
             else -> result.notImplemented()
         }
+      } catch (_: Throwable) {
+        try { result.error("VISION_ERROR", "vision unavailable", null) } catch (_: Throwable) {}
+      }
     }
 
     private fun startCamera(decimate: Float, threads: Int, result: MethodChannel.Result) {
@@ -163,6 +167,9 @@ class NativeVisionController(
 
         executor = Executors.newSingleThreadExecutor()
         try {
+            // v9: providers removed from manifest, init ML Kit manually here
+            // (camera start only, never at app launch), fully guarded.
+            try { com.google.mlkit.common.MlKit.initialize(activity.applicationContext) } catch (_: Throwable) {}
             poseDetector = PoseDetection.getClient(
                 PoseDetectorOptions.Builder()
                     .setDetectorMode(PoseDetectorOptions.STREAM_MODE)
