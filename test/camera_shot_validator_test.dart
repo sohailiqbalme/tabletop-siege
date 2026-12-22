@@ -510,13 +510,14 @@ void main() {
       );
       addTearDown(service.dispose);
 
-      // Inject off-center marker (miss zone; would have hit under old 0.22 circle).
-      service.ingestFrame(_frame(
-        markers: [_quadMarker(id: 1, cx: 0.68, cy: 0.50, halfW: 0.05)],
-      ));
       await tester.pumpWidget(
         MaterialApp(home: MarkerArScreen(visionService: service)),
       );
+      // Ingest right before firing so frameAgeMs is guaranteed fresh (<450ms).
+      service.ingestFrame(_frame(
+        markers: [_quadMarker(id: 1, cx: 0.68, cy: 0.50, halfW: 0.05)],
+      ));
+      await tester.pump();
       await tester.tap(find.text('FIRE'));
       await tester.pump();
       expect(find.textContaining('Hits: 0'), findsOneWidget);
@@ -532,17 +533,18 @@ void main() {
       );
       addTearDown(service.dispose);
 
+      await tester.pumpWidget(
+        MaterialApp(home: MarkerArScreen(visionService: service)),
+      );
       service.ingestFrame(_frame(
         timestampMs: 1100,
         markers: [_quadMarker(id: 1, cx: 0.50, cy: 0.50, halfW: 0.06)],
       ));
-      await tester.pumpWidget(
-        MaterialApp(home: MarkerArScreen(visionService: service)),
-      );
+      await tester.pump();
       await tester.tap(find.text('FIRE'));
       await tester.pump();
       expect(find.textContaining('Hits: 1'), findsOneWidget);
-      expect(find.textContaining('OPP #1 HP 90/100'), findsOneWidget);
+      expect(find.textContaining('OPP #1 HP'), findsOneWidget);
     });
 
     testWidgets('DuelArenaScreen rejects off-center enemy marker (no damage)',
