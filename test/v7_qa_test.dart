@@ -220,8 +220,8 @@ void main() {
           home: DuelArenaScreen(
               client: client, visionService: NativeVisionService())));
       await tester.pump();
-      // Uncalibrated centred aim names its target honestly.
-      expect(find.textContaining('TARGET: Sohail'), findsOneWidget);
+      // v8 person gate: no person detected = NO TARGET, honestly.
+      expect(find.textContaining('NO TARGET'), findsOneWidget);
       final aimX = tester.getCenter(find.text('AIM')).dx;
       final fireX = tester.getCenter(find.text('FIRE')).dx;
       expect(aimX, lessThan(fireX));
