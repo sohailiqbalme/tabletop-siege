@@ -353,3 +353,37 @@ How to test: uninstall old, install v5 on both phones, same Wi-Fi/hotspot,
 host Room Duel 2-4, guest joins with code, ready, START, face each other
 and FIRE — opponent HP drops 100->90 each hit, victim screen flashes red.
 Marker tags optional now; wearing one enables headshots (-25 aim above tag).
+
+## v8 — Compact duel HUD + person-gated hits (Dec 22, 2026)
+User real-phone test found: (1) HUD overlay scattered/huge, FIRE cut off
+screen edge; (2) firing anywhere damaged the opponent.
+
+### HUD redesign (duel_arena_screen.dart)
+- Corner HUD only: player list compact top-left, round/timer pill
+  top-centre, own HP + heading top-right, lock/person pill small under
+  top-centre, kill feed tiny top-right. Camera view mostly clear.
+- One big FIRE button (92) fully on-screen at thumb corner, AIM (64)
+  opposite, Reload/Calibrate small stacked beside FIRE, ammo compact.
+  Left-handed mirror setting still swaps sides. SafeArea, no clipping;
+  widget test at 360x800 verifies FIRE bounds + no overflow.
+
+### Person-gated hits (ML Kit pose detection)
+- Native: com.google.mlkit:pose-detection:18.0.0-beta5 (bundled model,
+  on-device, offline) in NativeVisionController — pose landmarks ->
+  display-normalized person box + head point over existing event channel.
+- Dart: lib/game/person_gate.dart pure logic. Damage only if a person
+  is at the crosshair AND calibrated heading agrees it is the opponent
+  (or opponent marker tag locked). No person = "NO TARGET — aim at the
+  player"; person but heading away = "NOT YOUR OPPONENT". Head zone =
+  head landmark / top quarter of person box = headshot damage.
+- 500ms detection smoothing, green PERSON box outline + status pill so
+  players see why a shot hit/missed. No always-hit fallback anymore.
+- Limits: ML Kit pose detects one prominent person, needs face/body
+  reasonably visible; identity ("is the player") is heading+room logic,
+  not face recognition; if pose detection unavailable on a device,
+  marker-tag lock still works and HUD says detection unavailable.
+
+### Tests
+- test/person_gate_test.dart: gate logic (hit/headshot/no-target/
+  not-opponent/marker) + 360x800 HUD layout. 124 tests pass excl.
+  network_test.dart (VM UDP), analyze clean.
