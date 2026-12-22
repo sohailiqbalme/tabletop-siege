@@ -2,20 +2,22 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
-import 'package:flame_audio/flame_audio.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../game/aim_math.dart';
 import '../game/blaster.dart';
 import '../game/camera_shot_validator.dart';
 import '../game/duel.dart';
 import '../game/heading_targeting.dart';
 import '../game/person_gate.dart';
+import '../game/weapon_controller.dart';
 import '../network/client.dart';
 import '../services/aim_service.dart';
 import '../services/marker_tracker.dart';
 import '../services/native_vision_service.dart';
 import '../services/settings.dart';
+import '../services/sound_engine.dart';
 
 /// Room Duel arena (v6, Light Wars-style): 2-3 players FFA, 4 = 2v2.
 ///
@@ -33,9 +35,15 @@ import '../services/settings.dart';
 /// heading agrees that direction is the opponent. Firing at walls,
 /// floor or random objects is a MISS — no more damage from anywhere.
 class DuelArenaScreen extends StatefulWidget {
-  const DuelArenaScreen({super.key, required this.client, this.visionService});
+  const DuelArenaScreen({
+    super.key,
+    required this.client,
+    this.visionService,
+    this.soundEngine,
+  });
   final Client client;
   final NativeVisionService? visionService;
+  final SoundEngine? soundEngine;
 
   @override
   State<DuelArenaScreen> createState() => _DuelArenaScreenState();
@@ -45,19 +53,19 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
     with SingleTickerProviderStateMixin {
   late final NativeVisionService _vision =
       widget.visionService ?? NativeVisionService();
+  late final SoundEngine _sound = widget.soundEngine ?? SoundEngine();
   final Settings _prefs = Settings.current;
+  late final WeaponController _weapon =
+      WeaponController(initial: _prefs.blaster);
   late final AimService _aim =
       AimService(sensitivity: _prefs.sensitivity, invert: _prefs.invert);
   late final AnimationController _hurt = AnimationController(
       vsync: this, duration: const Duration(milliseconds: 650));
   void Function()? _prevChanged;
-  int _ammo = 12;
-  bool _reloading = false;
   bool _aimHeld = false;
   bool _fireHeld = false;
   bool _calibrated = false;
   bool _calibrationDismissed = false;
-  int _nextFireMs = 0;
   int _lastEventSeq = -1;
   int _lastMissSeq = 0;
   String _feedback = 'Face your opponent, tap CALIBRATE, then FIRE!';
@@ -66,11 +74,14 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
   int _lastRound = 1;
   bool _matchSoundPlayed = false;
   int _hitmarkerUntilMs = 0;
+  int _tracerUntilMs = 0;
+  int _muzzleUntilMs = 0;
   int _hitDirUntilMs = 0;
   double _hitDirDeg = 0;
-  Timer? _reloadTimer;
+  double _prevAimDeg = 0;
   Timer? _tickTimer;
   Timer? _fireTimer;
+  int _lastTickMs = 0;
   // v8/v10 person-detection smoothing: tightened to 200 ms so quick camera
   // flicks off a player onto empty air/walls never hit a stale ghost box.
   static const int _personGraceMs = 200;
@@ -82,12 +93,13 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
   Client get _c => widget.client;
   DuelMatch? get _duel => _c.duel;
   DuelPlayerState? get _me => _duel?.player(_c.id);
-  BlasterType get _blaster => _prefs.blaster;
+  BlasterType get _blaster => _weapon.blaster;
+  int get _ammo => _weapon.ammo;
+  bool get _reloading => _weapon.reloading;
 
   @override
   void initState() {
     super.initState();
-    _ammo = _blaster.magazineSize;
     _prevChanged = _c.changed;
     _c.changed = () {
       _prevChanged?.call();
@@ -95,7 +107,11 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
     };
     _aim.select(_prefs.mode);
     _aim.resume();
+    _prevAimDeg = _aim.myAngle;
+    _lastTickMs = DateTime.now().millisecondsSinceEpoch;
+    _sound.preload();
     if (widget.visionService == null) {
+      _sound.updateAmbient(active: true);
       _vision.start(
           targetFps: _prefs.batterySaver ? 8 : _prefs.detectionFps);
     }
@@ -122,12 +138,23 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
       }
     };
     _vision.frameNotifier.addListener(_frameListener!);
-    // Heading broadcast (~4/s) + HUD refresh; sensitivity applies live.
-    _tickTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
+    // Heading broadcast + reload/recoil tick + footstep cadence.
+    _tickTimer = Timer.periodic(const Duration(milliseconds: 60), (_) {
       if (!mounted) return;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final dt = ((now - _lastTickMs) / 1000.0).clamp(0.0, 0.25);
+      _lastTickMs = now;
       _aim.sensitivity = _prefs.sensitivity;
-      if (_ammo > _blaster.magazineSize) _ammo = _blaster.magazineSize;
-      _c.sendHeading(_aim.myAngle, calibrated: _calibrated);
+      final deltaDeg = normalizeAngleDiff(_aim.myAngle, _prevAimDeg);
+      _prevAimDeg = _aim.myAngle;
+      if (_canFight) _sound.accumulateAimMovement(deltaDeg, now);
+      if (_weapon.tick(dt, now)) {
+        _sound.playSfx('siege/select.wav', volume: 0.65);
+        _feedback = '${_blaster.label} reloaded — FIGHT!';
+      }
+      if (now % 240 < 60) {
+        _c.sendHeading(_aim.myAngle, calibrated: _calibrated);
+      }
       setState(() {});
     });
     _onDuelUpdate(initial: true);
@@ -136,7 +163,6 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
   @override
   void dispose() {
     _c.changed = _prevChanged;
-    _reloadTimer?.cancel();
     _tickTimer?.cancel();
     _fireTimer?.cancel();
     if (_frameListener != null) {
@@ -144,18 +170,9 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
     }
     _hurt.dispose();
     _aim.dispose();
+    if (widget.soundEngine == null) _sound.dispose();
     if (widget.visionService == null) _vision.dispose();
     super.dispose();
-  }
-
-  Future<void> _sfx(String name, {double volume = 0.85}) async {
-    final vol = _prefs.effectiveEffectsVolume * volume;
-    if (vol <= 0) return;
-    try {
-      await FlameAudio.play(name, volume: vol.clamp(0.0, 1.0));
-    } on Object {
-      // Ignore audio failures in headless/test runs.
-    }
   }
 
   String _nameOf(int id) => _duel?.player(id)?.name ?? 'Player $id';
@@ -190,7 +207,11 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
       }
       if (d.lastTarget == _c.id) {
         _hurt.forward(from: 0);
-        _sfx(d.lastEliminated ? 'siege/defeat.wav' : 'hit.wav', volume: 1.0);
+        if (d.lastEliminated) {
+          _sound.playPlayerDeath();
+        } else {
+          _sound.playPlayerHurt();
+        }
         if (_prefs.haptic) HapticFeedback.heavyImpact();
         // Hit-direction indicator: where the shooter sits relative to
         // where I am aiming now (0 = ahead, + = right, 180 = behind).
@@ -207,7 +228,11 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
             : 'HIT by ${_nameOf(d.lastShooter)}! -${d.lastDamage} HP'
                 '${d.lastHeadshot ? ' HEADSHOT!' : ''}';
       } else if (d.lastShooter == _c.id) {
-        _sfx(d.lastEliminated ? 'siege/blast.wav' : 'hit.wav', volume: 0.9);
+        if (d.lastEliminated) {
+          _sound.playEnemyDeath();
+        } else {
+          _sound.playImpact(headshot: d.lastHeadshot);
+        }
         _feedback = d.lastEliminated
             ? 'KILL! ${_nameOf(d.lastTarget)} eliminated'
             : '${d.lastHeadshot ? 'HEADSHOT' : 'HIT'} '
@@ -221,12 +246,11 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
     // and drop any reload / held FIRE carried over the break.
     if (!initial && d.round != _lastRound && d.phase == DuelPhase.fighting) {
       _feedback = 'Round ${d.round} — FIGHT!';
-      _ammo = _blaster.magazineSize;
-      _reloading = false;
-      _reloadTimer?.cancel();
+      _weapon.resetAll();
       _fireHeld = false;
       _aimHeld = false;
       _fireTimer?.cancel();
+      _sound.playWaveStart();
     }
     _lastRound = d.round;
     if (d.phase != DuelPhase.fighting || !(_me?.alive ?? true)) {
@@ -242,7 +266,11 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
           final iWon = d.teamMode
               ? (me != null && me.team == d.matchWinnerTeam)
               : d.matchWinner == _c.id;
-          _sfx(iWon ? 'siege/victory.wav' : 'siege/defeat.wav', volume: 1.0);
+          if (iWon) {
+            _sound.playVictory();
+          } else {
+            _sound.playDefeat();
+          }
         }
       }
     } else {
@@ -278,22 +306,23 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
       if (!auto) setState(() => _feedback = 'Magazine full — FIRE!');
       return;
     }
-    // Capture the gun being reloaded: switching guns mid-reload must not
-    // conjure a bigger magazine than the one that was reloaded.
-    final reloadingGun = _blaster;
-    setState(() {
-      _reloading = true;
-      _feedback = 'Reloading ${reloadingGun.label}…';
-    });
-    _reloadTimer?.cancel();
-    _reloadTimer = Timer(Duration(milliseconds: reloadingGun.reloadMs), () {
-      if (!mounted) return;
-      setState(() {
-        _reloading = false;
-        _ammo = math.min(reloadingGun.magazineSize, _blaster.magazineSize);
-        _feedback = '${_blaster.label} reloaded — FIGHT!';
-      });
-    });
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (_weapon.startReload(now)) {
+      _sound.playWeaponReload(_blaster);
+      setState(() => _feedback = 'Reloading ${_blaster.label}…');
+    }
+  }
+
+  void _cycleWeapon() {
+    final values = BlasterType.values;
+    final next = values[(_blaster.index + 1) % values.length];
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (_weapon.switchWeapon(next, now)) {
+      _prefs.blaster = next;
+      _prefs.save();
+      _sound.playWeaponSwitch();
+      setState(() => _feedback = '${next.label} equipped (${_weapon.ammo}/${next.magazineSize})');
+    }
   }
 
   /// Persons visible now, with tight 200 ms grace over one dropped ML Kit frame.
@@ -366,26 +395,29 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
       return;
     }
     final now = DateTime.now().millisecondsSinceEpoch;
-    if (now < _nextFireMs) return;
-    if (_ammo <= 0) {
-      _startReload();
+    final shot = _weapon.tryFire(now);
+    if (shot.outcome == WeaponFireOutcome.empty) {
+      _sound.playEmptyClick();
+      if (shot.autoReloadStarted) {
+        _sound.playWeaponReload(shot.blaster);
+        setState(() => _feedback = 'Reloading ${shot.blaster.label}…');
+      }
       return;
     }
-    _nextFireMs = now + _blaster.cooldownMs;
-    setState(() => _ammo = math.max(0, _ammo - 1));
-    _sfx('fire.wav', volume: 0.95);
+    if (!shot.didFire) return;
+
+    _sound.playWeaponFire(shot.blaster);
+    _muzzleUntilMs = now + (shot.blaster.muzzleDuration * 1000).round();
+    _tracerUntilMs = now + (shot.blaster == BlasterType.sniper ? 220 : 120);
     if (_prefs.haptic) HapticFeedback.lightImpact();
-    if (_ammo == 0) {
-      // Auto-reload after the last round so the demo never stalls.
-      Future<void>.delayed(const Duration(milliseconds: 250), () {
-        if (mounted) _startReload(auto: true);
-      });
+    if (shot.ammoRemaining == 0) {
+      _startReload(auto: true);
     }
 
     final result = _evaluateCurrentShot(now);
     if (!result.isHit || result.targetId == null) {
       if (result.outcome == CameraShotOutcome.occludedByCover) {
-        _sfx('siege/armor.wav', volume: 0.75);
+        _sound.playImpact(armor: true);
       }
       final msg = switch (result.outcome) {
         CameraShotOutcome.occludedByCover =>
@@ -578,6 +610,13 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
                                       ? _evaluateCurrentShot(nowMs).targetId
                                       : null,
                                   hitmarker: nowMs < _hitmarkerUntilMs,
+                                  muzzleActive: nowMs < _muzzleUntilMs,
+                                  tracerActive: nowMs < _tracerUntilMs,
+                                  blaster: _blaster,
+                                  recoilPx: _weapon.recoilPixels,
+                                  reloadProgress: _weapon.reloading
+                                      ? _weapon.reloadProgress(nowMs)
+                                      : 0.0,
                                   aimHeld: _aimHeld,
                                 ),
                               );
@@ -612,6 +651,13 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
                                     lockedMarkerId:
                                         lock.$3 ? shot.targetId : null,
                                     hitmarker: nowMs < _hitmarkerUntilMs,
+                                    muzzleActive: nowMs < _muzzleUntilMs,
+                                    tracerActive: nowMs < _tracerUntilMs,
+                                    blaster: _blaster,
+                                    recoilPx: _weapon.recoilPixels,
+                                    reloadProgress: _weapon.reloading
+                                        ? _weapon.reloadProgress(nowMs)
+                                        : 0.0,
                                     aimHeld: _aimHeld,
                                   ),
                                 ),
@@ -896,7 +942,7 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
                   Positioned(
                     left: 16,
                     right: 16,
-                    bottom: 116,
+                    bottom: 140,
                     child: Center(
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 320),
@@ -986,9 +1032,12 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
                       final smallButtons = Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
+                            _smallButton(Icons.swap_horiz, _blaster.label,
+                                Color(_blaster.colorArgb), _cycleWeapon),
+                            const SizedBox(height: 5),
                             _smallButton(Icons.refresh, 'Reload',
                                 const Color(0xFF4ADE80), _startReload),
-                            const SizedBox(height: 6),
+                            const SizedBox(height: 5),
                             _smallButton(Icons.explore, 'Calibrate',
                                 const Color(0xFF38BDF8), _calibrate),
                           ]);
@@ -1216,16 +1265,18 @@ class _DuelArenaScreenState extends State<DuelArenaScreen>
       GestureDetector(
         onTap: onTap,
         child: Container(
-          width: 52,
-          padding: const EdgeInsets.symmetric(vertical: 6),
+          width: 56,
+          padding: const EdgeInsets.symmetric(vertical: 4),
           decoration: BoxDecoration(
             color: const Color(0xB30B1220),
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(10),
             border: Border.all(color: color.withValues(alpha: 0.8)),
           ),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Icon(icon, color: color, size: 18),
+            Icon(icon, color: color, size: 16),
             Text(label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                     color: color, fontSize: 9, fontWeight: FontWeight.w800)),
           ]),
@@ -1279,8 +1330,13 @@ class _DuelOverlayPainter extends CustomPainter {
     required this.myId,
     required this.tracker,
     required this.reticleColor,
+    required this.blaster,
     this.lockedMarkerId,
     this.hitmarker = false,
+    this.muzzleActive = false,
+    this.tracerActive = false,
+    this.recoilPx = 0.0,
+    this.reloadProgress = 0.0,
     this.aimHeld = false,
   });
   final VisionFrame frame;
@@ -1288,15 +1344,59 @@ class _DuelOverlayPainter extends CustomPainter {
   final int myId;
   final MarkerTracker tracker;
   final Color reticleColor;
+  final BlasterType blaster;
   final int? lockedMarkerId;
   final bool hitmarker;
+  final bool muzzleActive;
+  final bool tracerActive;
+  final double recoilPx;
+  final double reloadProgress;
   final bool aimHeld;
 
   @override
   void paint(Canvas canvas, Size size) {
     final cx = size.width * 0.5;
-    final cy = size.height * 0.5;
+    final cy = size.height * 0.5 - recoilPx * 0.5;
     final r = aimHeld ? 13.0 : 22.0; // AIM hold steadies/shrinks crosshair
+    if (tracerActive) {
+      final tp = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..strokeWidth = blaster.tracerWidth
+        ..color = Color(blaster.colorArgb).withValues(alpha: 0.85);
+      final pellets = blaster.pelletCount;
+      for (int i = 0; i < pellets; i++) {
+        final spread = pellets == 1 ? 0.0 : ((i / (pellets - 1)) - 0.5) * 44.0;
+        canvas.drawLine(
+          Offset(size.width * 0.58, size.height * 0.94),
+          Offset(cx + spread, cy + spread * 0.25),
+          tp,
+        );
+      }
+    }
+    if (muzzleActive) {
+      canvas.drawCircle(
+        Offset(cx, cy),
+        r + 8 + blaster.recoilKick * 0.5,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3.5
+          ..color = Color(blaster.colorArgb).withValues(alpha: 0.75),
+      );
+    }
+    if (reloadProgress > 0.0) {
+      canvas.drawArc(
+        Rect.fromCircle(center: Offset(cx, cy), radius: r + 10),
+        -math.pi / 2,
+        reloadProgress * math.pi * 2,
+        false,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 4
+          ..strokeCap = StrokeCap.round
+          ..color = const Color(0xFFFACC15),
+      );
+    }
     final reticle = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = aimHeld ? 3 : 2
@@ -1497,7 +1597,12 @@ class _DuelOverlayPainter extends CustomPainter {
       old.duel != duel ||
       old.myId != myId ||
       old.reticleColor != reticleColor ||
+      old.blaster != blaster ||
       old.lockedMarkerId != lockedMarkerId ||
       old.hitmarker != hitmarker ||
+      old.muzzleActive != muzzleActive ||
+      old.tracerActive != tracerActive ||
+      old.recoilPx != recoilPx ||
+      old.reloadProgress != reloadProgress ||
       old.aimHeld != aimHeld;
 }

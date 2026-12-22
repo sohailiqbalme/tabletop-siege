@@ -30,6 +30,9 @@ class Settings {
   double get effectiveEffectsVolume =>
       (sound && !audioMuted) ? (masterVolume * effectsVolume).clamp(0.0, 1.0) : 0.0;
 
+  double get effectiveMusicVolume =>
+      (sound && !audioMuted) ? (masterVolume * musicVolume).clamp(0.0, 1.0) : 0.0;
+
   void resetToDefaults() {
     mode = AimMode.auto;
     blaster = BlasterType.pistol;

@@ -126,6 +126,7 @@ class Simulation extends Arena {
     markEnd[actor] = tick + 90;
   }
 
+  int _lastWaveEmitted = 1;
   void _startWave() {
     wavePlayers = activePlayers;
     queue = squadWave(wave, wavePlayers);
@@ -133,6 +134,8 @@ class Simulation extends Arena {
     nextSpawn = tick;
     _spawn();
     left = count + queue.length;
+    _lastWaveEmitted = wave;
+    effect?.call('wave_start', 0, null);
   }
 
   void _spawn() {
@@ -189,6 +192,9 @@ class Simulation extends Arena {
       e.age++;
       if (e.type == EnemyType.carrier) {
         if (e.restore != 0 && tick >= e.restore) e.reform();
+        if (e.pulse - tick == 30) {
+          effect?.call('enemy_fire_carrier', 0, e);
+        }
         if (tick >= e.pulse) {
           _impact(e);
           e.pulse += 240;
@@ -199,6 +205,12 @@ class Simulation extends Arena {
         e.angle = e.origin + sin(e.age * pi / 90) * 5;
       }
       e.progress = e.age / e.flight;
+      if (e.progress >= 0.28 && e.progress < 0.92 && (e.age + e.id * 17) % 75 == 0) {
+        effect?.call(
+            e.type == EnemyType.tank ? 'enemy_fire_tank' : 'enemy_fire_drone',
+            0,
+            e);
+      }
       if (e.age >= e.flight) {
         _impact(e);
         e.deactivate();
@@ -257,7 +269,16 @@ class Simulation extends Arena {
           pitch: spec.type == EnemyType.tank ? -4 : 4);
     }
     for (final e in enemies) {
-      if (!e.active || protected || !e.update(1 / 30)) continue;
+      if (!e.active) continue;
+      if (e.progress >= 0.28 &&
+          e.progress < 0.92 &&
+          (tick + e.id * 19) % 75 == 0) {
+        effect?.call(
+            e.type == EnemyType.tank ? 'enemy_fire_tank' : 'enemy_fire_drone',
+            0,
+            e);
+      }
+      if (protected || !e.update(1 / 30)) continue;
       hp = max(0, hp - e.type.baseDamage);
       effect?.call('impact', 0, e);
       e.deactivate();
@@ -269,6 +290,10 @@ class Simulation extends Arena {
 
   void _check() {
     wave = waves.currentWave;
+    if (wave != _lastWaveEmitted && !ended) {
+      _lastWaveEmitted = wave;
+      effect?.call('wave_start', 0, null);
+    }
     left = waves.currentConfig.enemiesToSpawn - waves.spawnedInWave + count;
     ended = hp == 0 || waves.allWavesCleared;
   }

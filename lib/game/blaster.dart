@@ -100,6 +100,68 @@ enum BlasterType {
         BlasterType.sniper => 0xFFFF6B9D,
       };
 
+  /// Unique firing WAV asset path (relative to `assets/audio/`).
+  String get fireSound => switch (this) {
+        BlasterType.pistol => 'weapons/pistol_fire.wav',
+        BlasterType.smg => 'weapons/smg_fire.wav',
+        BlasterType.shotgun => 'weapons/shotgun_fire.wav',
+        BlasterType.sniper => 'weapons/sniper_fire.wav',
+      };
+
+  /// Unique reload WAV asset path (relative to `assets/audio/`).
+  String get reloadSound => switch (this) {
+        BlasterType.pistol => 'weapons/pistol_reload.wav',
+        BlasterType.smg => 'weapons/smg_reload.wav',
+        BlasterType.shotgun => 'weapons/shotgun_reload.wav',
+        BlasterType.sniper => 'weapons/sniper_reload.wav',
+      };
+
+  /// Visual recoil kick magnitude (pixels) applied on each shot.
+  double get recoilKick => switch (this) {
+        BlasterType.pistol => 7.0,
+        BlasterType.smg => 3.5,
+        BlasterType.shotgun => 16.0,
+        BlasterType.sniper => 22.0,
+      };
+
+  /// Duration of muzzle flash burst in seconds.
+  double get muzzleDuration => switch (this) {
+        BlasterType.pistol => 0.10,
+        BlasterType.smg => 0.06,
+        BlasterType.shotgun => 0.18,
+        BlasterType.sniper => 0.24,
+      };
+
+  /// Number of visible bullet tracer streaks emitted per shot.
+  int get pelletCount => switch (this) {
+        BlasterType.pistol => 1,
+        BlasterType.smg => 1,
+        BlasterType.shotgun => 5,
+        BlasterType.sniper => 1,
+      };
+
+  /// Visual tracer spread angle (degrees) for multi-pellet / burst feel.
+  double get spreadDegrees => switch (this) {
+        BlasterType.pistol => 0.8,
+        BlasterType.smg => 2.2,
+        BlasterType.shotgun => 9.5,
+        BlasterType.sniper => 0.1,
+      };
+
+  /// Visual tracer stroke width in logical pixels.
+  double get tracerWidth => switch (this) {
+        BlasterType.pistol => 2.4,
+        BlasterType.smg => 1.8,
+        BlasterType.shotgun => 2.0,
+        BlasterType.sniper => 4.2,
+      };
+
+  /// Nominal fire rate in rounds per minute.
+  int get rpm => (60000 / cooldownMs).round();
+
+  /// Whether this weapon supports automatic fire while holding the trigger.
+  bool get isAutomatic => this == BlasterType.smg;
+
   /// Parses a persisted/wire name, mapping v5 gun names to their closest
   /// v6 equivalent so old settings never break.
   static BlasterType fromName(String? name) => switch (name) {

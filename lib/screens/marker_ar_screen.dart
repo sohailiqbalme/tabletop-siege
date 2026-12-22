@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flame_audio/flame_audio.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -11,10 +10,12 @@ import '../game/camera_shot_validator.dart';
 import '../game/cover.dart';
 import '../game/duel.dart';
 import '../game/game_mode.dart';
+import '../game/weapon_controller.dart';
 import '../services/marker_tracker.dart';
 import '../services/native_vision_service.dart';
 import '../services/registration.dart';
 import '../services/settings.dart';
+import '../services/sound_engine.dart';
 import '../services/tracking_manager.dart';
 import 'arena_calibration_screen.dart';
 import 'registration_screen.dart';
@@ -28,12 +29,14 @@ class MarkerArScreen extends StatefulWidget {
   const MarkerArScreen({
     super.key,
     this.visionService,
+    this.soundEngine,
     this.mode = GameMode.cameraArDuel,
     this.arenaConfig,
     this.registry,
   });
 
   final NativeVisionService? visionService;
+  final SoundEngine? soundEngine;
   final GameMode mode;
   final SharedArenaConfig? arenaConfig;
   final RegistrationRegistry? registry;
@@ -46,16 +49,18 @@ class _MarkerArScreenState extends State<MarkerArScreen>
     with WidgetsBindingObserver {
   late final NativeVisionService _vision =
       widget.visionService ?? NativeVisionService();
+  late final SoundEngine _sound = widget.soundEngine ?? SoundEngine();
   late final SharedArenaConfig _arena =
       widget.arenaConfig ?? SharedArenaConfig();
   late final RegistrationRegistry _registry =
       widget.registry ?? RegistrationRegistry();
 
   final Settings _prefs = Settings.current;
+  late final WeaponController _weapon =
+      WeaponController(initial: _prefs.blaster);
   bool _showUnknown = true;
   bool _paused = false;
   bool _ended = false;
-  bool _reloading = false;
   int _hits = 0;
   int _score = 0;
   int _alphaScore = 0;
@@ -65,24 +70,29 @@ class _MarkerArScreenState extends State<MarkerArScreen>
   final DuelState _duel = DuelState();
   int? _lastTargetId;
   int _shield = 25;
-  int _ammo = 12;
   int _timeLeft = 120;
-  int _nextFireMs = 0;
+  int _muzzleUntilMs = 0;
+  int _tracerUntilMs = 0;
+  int _lastTickMs = 0;
   String _feedback = 'Point rear camera at a tag36h11 marker (ID 0, 1, 10, 20)';
   Timer? _matchTimer;
-  Timer? _reloadTimer;
+  Timer? _fxTimer;
 
-  BlasterType get _blaster => _prefs.blaster;
+  BlasterType get _blaster => _weapon.blaster;
+  int get _ammo => _weapon.ammo;
+  bool get _reloading => _weapon.reloading;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _timeLeft = widget.mode.defaultDurationSeconds;
-    _ammo = _blaster.magazineSize;
+    _lastTickMs = DateTime.now().millisecondsSinceEpoch;
+    _sound.preload();
     if (widget.visionService == null) {
       final fps = _prefs.batterySaver ? 8 : _prefs.detectionFps;
       _vision.start(targetFps: fps);
+      _sound.updateAmbient(active: true);
       _matchTimer = Timer.periodic(const Duration(seconds: 1), (_) {
         if (!mounted || _paused || _ended) return;
         setState(() {
@@ -90,9 +100,24 @@ class _MarkerArScreenState extends State<MarkerArScreen>
             _timeLeft--;
           } else {
             _ended = true;
-            _sfx('siege/victory.wav');
+            _sound.playVictory();
           }
         });
+      });
+      _fxTimer = Timer.periodic(const Duration(milliseconds: 60), (_) {
+        if (!mounted || _paused || _ended) return;
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final dt = ((now - _lastTickMs) / 1000.0).clamp(0.0, 0.25);
+        _lastTickMs = now;
+        if (_weapon.tick(dt, now)) {
+          _sound.playSfx('siege/select.wav', volume: 0.65);
+          _feedback = '${_blaster.label} reloaded!';
+        }
+        if (_weapon.reloading ||
+            now < _muzzleUntilMs ||
+            now < _tracerUntilMs) {
+          setState(() {});
+        }
       });
     }
   }
@@ -101,9 +126,14 @@ class _MarkerArScreenState extends State<MarkerArScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (widget.visionService != null) return;
     if (state == AppLifecycleState.resumed) {
-      if (!_paused && !_ended) _vision.start();
+      if (!_paused && !_ended) {
+        _vision.start();
+        _sound.resumeLoops();
+        _sound.updateAmbient(active: true);
+      }
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
+      _sound.pauseLoops();
       _vision.stop();
     }
   }
@@ -111,40 +141,34 @@ class _MarkerArScreenState extends State<MarkerArScreen>
   @override
   void dispose() {
     _matchTimer?.cancel();
-    _reloadTimer?.cancel();
+    _fxTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
+    if (widget.soundEngine == null) _sound.dispose();
     if (widget.visionService == null) {
       _vision.dispose();
     }
     super.dispose();
   }
 
-  Future<void> _sfx(String name, {double volume = 0.8}) async {
-    final vol = _prefs.effectiveEffectsVolume * volume;
-    if (vol <= 0) return;
-    try {
-      await FlameAudio.play(name, volume: vol.clamp(0.0, 1.0));
-    } on Object {
-      // Ignore audio failures in headless/test runs.
+  void _startReload() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (_weapon.startReload(now)) {
+      _sound.playWeaponReload(_blaster);
+      setState(() => _feedback = 'Reloading ${_blaster.label}…');
     }
   }
 
-  void _startReload() {
-    if (_reloading || _ammo >= _blaster.magazineSize) return;
-    setState(() {
-      _reloading = true;
-      _feedback = 'Reloading ${_blaster.label}…';
-    });
-    _sfx('siege/select.wav', volume: 0.6);
-    _reloadTimer?.cancel();
-    _reloadTimer = Timer(Duration(milliseconds: _blaster.reloadMs), () {
-      if (!mounted) return;
-      setState(() {
-        _reloading = false;
-        _ammo = _blaster.magazineSize;
-        _feedback = '${_blaster.label} reloaded!';
-      });
-    });
+  void _cycleWeapon() {
+    final values = BlasterType.values;
+    final next = values[(_blaster.index + 1) % values.length];
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (_weapon.switchWeapon(next, now)) {
+      _prefs.blaster = next;
+      _prefs.save();
+      _sound.playWeaponSwitch();
+      setState(() =>
+          _feedback = '${next.label} equipped ($_ammo/${next.magazineSize})');
+    }
   }
 
   void _registerVisibleCover() {
@@ -174,7 +198,7 @@ class _MarkerArScreenState extends State<MarkerArScreen>
         _feedback =
             'Arena origin calibrated on tag #10 (${(_arena.quality * 100).round()}% quality)';
       });
-      _sfx('siege/ping.wav', volume: 0.7);
+      _sound.playSfx('siege/ping.wav', volume: 0.7);
       return;
     }
     final progress = ((10.0 - coverTag.distMeters) / 7.0).clamp(0.15, 0.90);
@@ -194,7 +218,7 @@ class _MarkerArScreenState extends State<MarkerArScreen>
       _feedback =
           'Registered cover tag #${coverTag.id} at ${coverTag.distMeters.toStringAsFixed(2)} m';
     });
-    _sfx('siege/select.wav', volume: 0.6);
+    _sound.playSfx('siege/select.wav', volume: 0.6);
   }
 
   CameraShotResult _evaluateCurrentShot(int nowMs) {
@@ -216,20 +240,28 @@ class _MarkerArScreenState extends State<MarkerArScreen>
   void _fireAtTarget() {
     if (_paused || _ended || _reloading) return;
     final now = DateTime.now().millisecondsSinceEpoch;
-    if (now < _nextFireMs) return;
-    if (_ammo <= 0) {
-      _startReload();
+    final shot = _weapon.tryFire(now);
+    if (shot.outcome == WeaponFireOutcome.empty) {
+      _sound.playEmptyClick();
+      if (shot.autoReloadStarted) {
+        _sound.playWeaponReload(shot.blaster);
+        setState(() => _feedback = 'Reloading ${shot.blaster.label}…');
+      }
       return;
     }
+    if (!shot.didFire) return;
 
-    _nextFireMs = now + _blaster.cooldownMs;
-    _ammo = math.max(0, _ammo - 1);
-    _sfx('fire.wav', volume: 0.9);
+    _sound.playWeaponFire(shot.blaster);
+    _muzzleUntilMs = now + (shot.blaster.muzzleDuration * 1000).round();
+    _tracerUntilMs = now + (shot.blaster == BlasterType.sniper ? 220 : 120);
+    if (shot.ammoRemaining == 0) {
+      _startReload();
+    }
 
     final result = _evaluateCurrentShot(now);
     if (!result.isHit || result.targetId == null) {
       if (result.outcome == CameraShotOutcome.occludedByCover) {
-        _sfx('siege/armor.wav', volume: 0.75);
+        _sound.playImpact(armor: true);
         setState(() {
           _blocked++;
           _feedback =
@@ -259,9 +291,6 @@ class _MarkerArScreenState extends State<MarkerArScreen>
       return;
     }
 
-    _sfx('hit.wav', volume: 0.85);
-    if (_prefs.haptic) HapticFeedback.lightImpact();
-
     final targetId = result.targetId!;
     final headshot = result.headshot;
     final gunDamage = _blaster.duelDamageAt(
@@ -273,6 +302,12 @@ class _MarkerArScreenState extends State<MarkerArScreen>
       headshot: headshot,
       damageOverride: gunDamage,
     );
+    if (killShot) {
+      _sound.playEnemyDeath();
+    } else {
+      _sound.playImpact(headshot: headshot);
+    }
+    if (_prefs.haptic) HapticFeedback.lightImpact();
     final damage = _duel.applyShot(
       targetId,
       headshot: headshot,
@@ -295,15 +330,17 @@ class _MarkerArScreenState extends State<MarkerArScreen>
       final limit = widget.mode.defaultScoreLimit;
       if (widget.mode == GameMode.cameraArDuel && killShot) {
         _ended = true;
-        _sfx('siege/victory.wav');
+        _sound.playVictory();
       } else if (limit > 0 && _hits >= limit) {
         _ended = true;
-        _sfx('siege/victory.wav');
+        _sound.playVictory();
       }
     });
   }
 
   void _rematch() {
+    _weapon.resetAll();
+    _sound.playWaveStart();
     setState(() {
       _ended = false;
       _paused = false;
@@ -316,7 +353,6 @@ class _MarkerArScreenState extends State<MarkerArScreen>
       _duel.reset();
       _lastTargetId = null;
       _shield = 25;
-      _ammo = _blaster.magazineSize;
       _timeLeft = widget.mode.defaultDurationSeconds;
       _feedback = 'Rematch ready!';
     });
@@ -431,8 +467,8 @@ class _MarkerArScreenState extends State<MarkerArScreen>
                       child: ValueListenableBuilder<VisionFrame>(
                         valueListenable: _vision.frameNotifier,
                         builder: (_, frame, __) {
-                          final shot = _evaluateCurrentShot(
-                              DateTime.now().millisecondsSinceEpoch);
+                          final now = DateTime.now().millisecondsSinceEpoch;
+                          final shot = _evaluateCurrentShot(now);
                           return CustomPaint(
                             painter: _MarkerOverlayPainter(
                               frame: frame,
@@ -441,6 +477,13 @@ class _MarkerArScreenState extends State<MarkerArScreen>
                               reticleColor: shot.isHit
                                   ? const Color(0xFF34FFA0)
                                   : Color(_blaster.colorArgb),
+                              blaster: _blaster,
+                              muzzleActive: now < _muzzleUntilMs,
+                              tracerActive: now < _tracerUntilMs,
+                              recoilPx: _weapon.recoilPixels,
+                              reloadProgress: _weapon.reloading
+                                  ? _weapon.reloadProgress(now)
+                                  : 0.0,
                               lockedId: shot.isHit ? shot.targetId : null,
                             ),
                           );
@@ -453,8 +496,8 @@ class _MarkerArScreenState extends State<MarkerArScreen>
               return ValueListenableBuilder<VisionFrame>(
                 valueListenable: _vision.frameNotifier,
                 builder: (_, frame, ___) {
-                  final shot = _evaluateCurrentShot(
-                      DateTime.now().millisecondsSinceEpoch);
+                  final now = DateTime.now().millisecondsSinceEpoch;
+                  final shot = _evaluateCurrentShot(now);
                   return Center(
                     child: AspectRatio(
                       aspectRatio: frameDisplayAspect(frame),
@@ -471,6 +514,13 @@ class _MarkerArScreenState extends State<MarkerArScreen>
                                 reticleColor: shot.isHit
                                     ? const Color(0xFF34FFA0)
                                     : Color(_blaster.colorArgb),
+                                blaster: _blaster,
+                                muzzleActive: now < _muzzleUntilMs,
+                                tracerActive: now < _tracerUntilMs,
+                                recoilPx: _weapon.recoilPixels,
+                                reloadProgress: _weapon.reloading
+                                    ? _weapon.reloadProgress(now)
+                                    : 0.0,
                                 lockedId: shot.isHit ? shot.targetId : null,
                               ),
                             ),
@@ -621,6 +671,11 @@ class _MarkerArScreenState extends State<MarkerArScreen>
                             label: const Text('Register Cover'),
                           ),
                           OutlinedButton.icon(
+                            onPressed: _cycleWeapon,
+                            icon: const Icon(Icons.swap_horiz, size: 16),
+                            label: Text(_blaster.label),
+                          ),
+                          OutlinedButton.icon(
                             onPressed: _reloading ? null : _startReload,
                             icon: const Icon(Icons.bolt, size: 16),
                             label: Text(_reloading ? 'Reloading…' : 'Reload'),
@@ -720,6 +775,11 @@ class _MarkerOverlayPainter extends CustomPainter {
     required this.showUnknown,
     required this.tracker,
     required this.reticleColor,
+    required this.blaster,
+    this.muzzleActive = false,
+    this.tracerActive = false,
+    this.recoilPx = 0.0,
+    this.reloadProgress = 0.0,
     this.lockedId,
   });
 
@@ -727,12 +787,56 @@ class _MarkerOverlayPainter extends CustomPainter {
   final bool showUnknown;
   final MarkerTracker tracker;
   final Color reticleColor;
+  final BlasterType blaster;
+  final bool muzzleActive;
+  final bool tracerActive;
+  final double recoilPx;
+  final double reloadProgress;
   final int? lockedId;
 
   @override
   void paint(Canvas canvas, Size size) {
     final cx = size.width * 0.5;
-    final cy = size.height * 0.5;
+    final cy = size.height * 0.5 - recoilPx * 0.5;
+    if (tracerActive) {
+      final tp = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..strokeWidth = blaster.tracerWidth
+        ..color = Color(blaster.colorArgb).withValues(alpha: 0.85);
+      final pellets = blaster.pelletCount;
+      for (int i = 0; i < pellets; i++) {
+        final spread = pellets == 1 ? 0.0 : ((i / (pellets - 1)) - 0.5) * 44.0;
+        canvas.drawLine(
+          Offset(size.width * 0.58, size.height * 0.92),
+          Offset(cx + spread, cy + spread * 0.25),
+          tp,
+        );
+      }
+    }
+    if (muzzleActive) {
+      canvas.drawCircle(
+        Offset(cx, cy),
+        24 + blaster.recoilKick * 0.45,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3.5
+          ..color = Color(blaster.colorArgb).withValues(alpha: 0.75),
+      );
+    }
+    if (reloadProgress > 0.0) {
+      canvas.drawArc(
+        Rect.fromCircle(center: Offset(cx, cy), radius: 28),
+        -math.pi / 2,
+        reloadProgress * math.pi * 2,
+        false,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 4
+          ..strokeCap = StrokeCap.round
+          ..color = const Color(0xFFFACC15),
+      );
+    }
     final reticlePaint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = lockedId != null ? 3 : 2
@@ -802,5 +906,10 @@ class _MarkerOverlayPainter extends CustomPainter {
       oldDelegate.frame != frame ||
       oldDelegate.showUnknown != showUnknown ||
       oldDelegate.reticleColor != reticleColor ||
+      oldDelegate.blaster != blaster ||
+      oldDelegate.muzzleActive != muzzleActive ||
+      oldDelegate.tracerActive != tracerActive ||
+      oldDelegate.recoilPx != recoilPx ||
+      oldDelegate.reloadProgress != reloadProgress ||
       oldDelegate.lockedId != lockedId;
 }

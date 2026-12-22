@@ -7,14 +7,17 @@ import 'package:camera/camera.dart';
 import 'package:flame/game.dart';
 import 'package:material_ui/material_ui.dart' hide Simulation;
 import 'package:permission_handler/permission_handler.dart';
+import '../game/blaster.dart';
 import '../game/cover.dart';
 import '../game/enemy.dart';
 import '../game/siege_game.dart';
 import '../game/simulation.dart';
+import '../game/weapon_controller.dart';
 import '../services/aim_service.dart';
 import '../services/camera_service.dart';
 import '../services/clap_service.dart';
 import '../services/settings.dart';
+import '../services/sound_engine.dart';
 import '../services/tracking_manager.dart';
 import 'diagnostics_screen.dart';
 
@@ -47,13 +50,19 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   late final world = widget.match?.view ?? local;
   late final aim = widget.aim ??
       AimService(sensitivity: prefs.sensitivity, invert: prefs.invert);
-  late final game =
-      SiegeGame(aim, world, interpolate: widget.match?.interpolate);
+  late final weapon = WeaponController(initial: prefs.blaster);
+  late final sound = SoundEngine();
+  late final game = SiegeGame(
+    aim,
+    world,
+    interpolate: widget.match?.interpolate,
+    weapon: weapon,
+    soundEngine: sound,
+  );
   final hud = ValueNotifier(GameHudState.initial);
   final held = ValueNotifier(false);
   Timer? driver;
   int? drag;
-  int nextFire = 0;
   bool inactive = false, finished = false, centered = false;
   bool _pauseMenuOpen = false;
   late bool live = widget.match != null;
@@ -62,6 +71,9 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   String details = '';
   int _lastTick = -1;
   String? _connection;
+  int _lastAmmoShown = -1;
+  bool _lastReloadShown = false;
+  BlasterType _lastBlasterShown = BlasterType.pistol;
   @override
   void initState() {
     super.initState();
@@ -118,6 +130,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
     inactive = true;
     camera.pause();
     aim.pause();
+    game.pauseAudio();
     game.pauseEngine();
     final action = await showDialog<String>(
       context: context,
@@ -168,6 +181,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
     clock.reset();
     if (!prefs.arena) camera.resume();
     aim.resume();
+    game.resumeAudio();
     game.resumeEngine();
   }
 
@@ -209,7 +223,20 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
       }
       return;
     }
-    if (held.value && timer.elapsedMilliseconds >= nextFire) _fire();
+    final nowMs = timer.elapsedMilliseconds;
+    if (held.value && weapon.blaster.isAutomatic && !weapon.reloading) {
+      _fire();
+    } else if (held.value && !weapon.reloading && nowMs > 0) {
+      _fire();
+    }
+    if (_lastAmmoShown != weapon.ammo ||
+        _lastReloadShown != weapon.reloading ||
+        _lastBlasterShown != weapon.blaster) {
+      _lastAmmoShown = weapon.ammo;
+      _lastReloadShown = weapon.reloading;
+      _lastBlasterShown = weapon.blaster;
+      setState(() {});
+    }
     final seconds = max(0, world.shieldUntil - world.tick);
     final whole = (seconds / 30).ceil();
     final old = hud.value;
@@ -255,20 +282,59 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
     if (line != details) setState(() => details = line);
   }
 
+  void _reload() {
+    if (finished || inactive) return;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (weapon.startReload(nowMs)) {
+      sound.playWeaponReload(weapon.blaster);
+      _cue('Reloading ${weapon.blaster.label}…');
+      setState(() {});
+    }
+  }
+
+  void _cycleWeapon() {
+    if (finished || inactive) return;
+    final values = BlasterType.values;
+    final next = values[(weapon.blaster.index + 1) % values.length];
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (weapon.switchWeapon(next, nowMs)) {
+      prefs.blaster = next;
+      prefs.save();
+      sound.playWeaponSwitch();
+      _cue('${next.label.toUpperCase()} equipped');
+      setState(() {});
+    }
+  }
+
   void _fire() {
-    if (finished ||
-        inactive ||
-        timer.elapsedMilliseconds < nextFire ||
-        (widget.match?.paused ?? false)) {
+    if (finished || inactive || (widget.match?.paused ?? false)) {
       return;
     }
-    nextFire = timer.elapsedMilliseconds + prefs.blaster.cooldownMs;
-    game.muzzle();
-    if (!live) {
-      if (!centered) {
-        _cue('Tap Set center first');
-        return;
+    if (!live && !centered) {
+      _cue('Tap Set center first');
+      return;
+    }
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final shot = weapon.tryFire(nowMs);
+    if (shot.outcome == WeaponFireOutcome.empty) {
+      sound.playEmptyClick();
+      if (shot.autoReloadStarted) {
+        sound.playWeaponReload(shot.blaster);
+        _cue('Reloading ${shot.blaster.label}…');
       }
+      setState(() {});
+      return;
+    }
+    if (!shot.didFire) return;
+
+    game.muzzle(blaster: shot.blaster);
+    if (shot.ammoRemaining == 0 && !weapon.reloading) {
+      if (weapon.startReload(nowMs)) {
+        sound.playWeaponReload(shot.blaster);
+        _cue('Reloading ${shot.blaster.label}…');
+      }
+    }
+    if (!live) {
       if (choose(world.enemies, aim.myAngle, aim.pitch) == null) return;
       game.feedback('kill', 0, 0);
       world.enemies.first.deactivate();
@@ -286,7 +352,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
     if (widget.match != null) {
       widget.match!.fire(aim.myAngle, aim.pitch);
     } else {
-      local.fire(aim.myAngle, aim.pitch, damage: prefs.blaster.damage);
+      local.fire(aim.myAngle, aim.pitch, damage: shot.blaster.damage);
     }
   }
 
@@ -313,6 +379,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
       camera.pause();
       aim.pause();
       clap.pause();
+      game.pauseAudio();
       game.pauseEngine();
     } else if (inactive && !finished && !_pauseMenuOpen) {
       // Do not resume under an open pause menu when the app returns
@@ -322,6 +389,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
       if (!prefs.arena) camera.resume();
       aim.resume();
       clap.resume();
+      game.resumeAudio();
       game.resumeEngine();
     }
   }
@@ -386,6 +454,13 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
           onFire: _fire,
           onShield: _shield,
           onRecenter: _center,
+          onReload: _reload,
+          onCycleWeapon: _cycleWeapon,
+          onToggleSound: () => sound.syncVolumes(active: !world.ended),
+          weaponLabel: weapon.blaster.label,
+          ammo: weapon.ammo,
+          magazineSize: weapon.magazineSize,
+          reloading: weapon.reloading,
           held: held,
           details: details,
           onMark: widget.match == null
@@ -511,6 +586,13 @@ class GameHudOverlay extends StatelessWidget {
       required this.onFire,
       required this.onRecenter,
       required this.onShield,
+      this.onReload,
+      this.onCycleWeapon,
+      this.onToggleSound,
+      this.weaponLabel,
+      this.ammo,
+      this.magazineSize,
+      this.reloading = false,
       this.held,
       this.onMark,
       this.details = ''});
@@ -518,6 +600,10 @@ class GameHudOverlay extends StatelessWidget {
   final ValueNotifier<AimMode> aimModeListenable;
   final ValueNotifier<bool>? held;
   final VoidCallback onToggleAimMode, onFire, onRecenter, onShield;
+  final VoidCallback? onReload, onCycleWeapon, onToggleSound;
+  final String? weaponLabel;
+  final int? ammo, magazineSize;
+  final bool reloading;
   final VoidCallback? onMark;
   final String details;
   @override
@@ -556,7 +642,7 @@ class GameHudOverlay extends StatelessWidget {
                                         child: FittedBox(
                                             child: Text(
                                                 mode.name.toUpperCase()))))),
-                            const _Sound(),
+                            _Sound(onChanged: onToggleSound),
                           ]),
                           LinearProgressIndicator(
                               value: h.baseHealth / 100,
@@ -599,8 +685,58 @@ class GameHudOverlay extends StatelessWidget {
                                         enabled: !h.shieldUsed,
                                         onPressed:
                                             h.shieldUsed ? null : onShield),
+                                    if (onReload != null &&
+                                        ammo != null &&
+                                        magazineSize != null)
+                                      _SecondaryActionButton(
+                                          label: reloading
+                                              ? 'RELOAD…'
+                                              : '$ammo/$magazineSize',
+                                          icon: Icons.refresh,
+                                          enabled: !reloading,
+                                          onPressed: reloading ? null : onReload),
                                   ])),
-                              const Spacer(),
+                              if (onCycleWeapon != null && weaponLabel != null)
+                                Expanded(
+                                  child: Center(
+                                    child: SizedBox(
+                                      width: 88,
+                                      height: 36,
+                                      child: OutlinedButton(
+                                        onPressed: onCycleWeapon,
+                                        style: OutlinedButton.styleFrom(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 6, vertical: 2),
+                                          backgroundColor:
+                                              const Color(0xCC0B1220),
+                                          side: const BorderSide(
+                                              color: Color(0xFF38BDF8)),
+                                        ),
+                                        child: FittedBox(
+                                          fit: BoxFit.scaleDown,
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              const Icon(Icons.swap_horiz,
+                                                  size: 14),
+                                              const SizedBox(width: 3),
+                                              Text(
+                                                weaponLabel!.toUpperCase(),
+                                                maxLines: 1,
+                                                style: const TextStyle(
+                                                  fontSize: 10,
+                                                  fontWeight: FontWeight.w900,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                )
+                              else
+                                const Spacer(),
                               Expanded(
                                   child: Column(
                                       mainAxisSize: MainAxisSize.min,
@@ -618,7 +754,8 @@ class GameHudOverlay extends StatelessWidget {
 }
 
 class _Sound extends StatefulWidget {
-  const _Sound();
+  const _Sound({this.onChanged});
+  final VoidCallback? onChanged;
   @override
   State<_Sound> createState() => _SoundState();
 }
@@ -628,10 +765,17 @@ class _SoundState extends State<_Sound> {
   Widget build(BuildContext context) => IconButton(
       tooltip: 'Sound',
       onPressed: () {
-        setState(() => Settings.current.sound = !Settings.current.sound);
+        setState(() {
+          final next = !(Settings.current.sound && !Settings.current.audioMuted);
+          Settings.current.sound = next;
+          if (next) Settings.current.audioMuted = false;
+        });
         Settings.current.save();
+        widget.onChanged?.call();
       },
-      icon: Icon(Settings.current.sound ? Icons.volume_up : Icons.volume_off));
+      icon: Icon(Settings.current.sound && !Settings.current.audioMuted
+          ? Icons.volume_up
+          : Icons.volume_off));
 }
 
 class _Fire extends StatefulWidget {

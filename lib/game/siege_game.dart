@@ -4,17 +4,19 @@ import 'dart:ui';
 import 'package:flame/components.dart';
 import 'package:flame/flame.dart';
 import 'package:flame/game.dart';
-import 'package:flame_audio/flame_audio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 import '../services/aim_service.dart';
+import '../services/settings.dart';
+import '../services/sound_engine.dart';
+import 'blaster.dart';
 import 'cover.dart';
 import 'enemy.dart';
 import 'ship_renderer.dart';
 import 'simulation.dart';
-import '../services/settings.dart';
-import 'package:flutter/services.dart';
 import 'wave_manager.dart';
+import 'weapon_controller.dart';
 
 /// Immutable outcome emitted when a match ends in victory or defeat.
 @immutable
@@ -121,35 +123,133 @@ class _ExplosionSlot {
   }
 }
 
+class _TracerSlot {
+  bool active = false;
+  double x1 = 0.0, y1 = 0.0, x2 = 0.0, y2 = 0.0;
+  double age = 0.0, duration = 0.14, width = 2.5;
+  Color color = const Color(0xFF34FFA0);
+
+  void reset({
+    required double x1,
+    required double y1,
+    required double x2,
+    required double y2,
+    required Color color,
+    required double width,
+    double duration = 0.14,
+  }) {
+    active = true;
+    this.x1 = x1;
+    this.y1 = y1;
+    this.x2 = x2;
+    this.y2 = y2;
+    this.color = color;
+    this.width = width;
+    this.duration = duration;
+    age = 0.0;
+  }
+
+  void update(double dt) {
+    if (!active) return;
+    age += dt;
+    if (age >= duration) active = false;
+  }
+}
+
+class _EnemyBoltSlot {
+  bool active = false;
+  double startX = 0.0, startY = 0.0, endX = 0.0, endY = 0.0;
+  double age = 0.0, duration = 0.42, radius = 6.0;
+  Color color = const Color(0xFFFF4D2E);
+
+  void reset({
+    required double startX,
+    required double startY,
+    required double endX,
+    required double endY,
+    required Color color,
+    required double radius,
+    double duration = 0.42,
+  }) {
+    active = true;
+    this.startX = startX;
+    this.startY = startY;
+    this.endX = endX;
+    this.endY = endY;
+    this.color = color;
+    this.radius = radius;
+    this.duration = duration;
+    age = 0.0;
+  }
+
+  void update(double dt) {
+    if (!active) return;
+    age += dt;
+    if (age >= duration) active = false;
+  }
+}
+
+class _SparkSlot {
+  bool active = false;
+  double x = 0.0, y = 0.0, vx = 0.0, vy = 0.0;
+  double age = 0.0, duration = 0.24;
+  Color color = const Color(0xFFFACC15);
+
+  void reset({
+    required double x,
+    required double y,
+    required double vx,
+    required double vy,
+    required Color color,
+    double duration = 0.24,
+  }) {
+    active = true;
+    this.x = x;
+    this.y = y;
+    this.vx = vx;
+    this.vy = vy;
+    this.color = color;
+    this.duration = duration;
+    age = 0.0;
+  }
+
+  void update(double dt) {
+    if (!active) return;
+    age += dt;
+    x += vx * dt;
+    y += vy * dt;
+    if (age >= duration) active = false;
+  }
+}
+
 /// Core transparent AR-Lite Flame engine for Tabletop Siege.
 ///
-/// Pre-allocates enemy/explosion pools and scratch draw objects so `update` and
-/// `render` perform zero heap allocations during gameplay.
+/// Pre-allocates enemy/explosion/tracer/bolt/spark pools and scratch draw
+/// objects so `update` and `render` perform zero heap allocations during play.
 class SiegeGame extends FlameGame {
-  SiegeGame(this.aimService, this.arena, {this.interpolate});
+  SiegeGame(
+    this.aimService,
+    this.arena, {
+    this.interpolate,
+    WeaponController? weapon,
+    SoundEngine? soundEngine,
+  })  : weapon = weapon ?? WeaponController(initial: Settings.current.blaster),
+        sound = soundEngine ?? SoundEngine();
+
   final Arena arena;
   final void Function()? interpolate;
+  final WeaponController weapon;
+  final SoundEngine sound;
   static const int initialBaseHealth = 100;
   static const double shieldDurationSeconds = 4.0;
   static const int _explosionPoolSize = 8;
+  static const int _tracerPoolSize = 12;
+  static const int _boltPoolSize = 8;
+  static const int _sparkPoolSize = 24;
 
   static const List<String> _imageAssets = <String>[
     'crosshair.png',
     'explosion.png',
-  ];
-
-  static const List<String> _audioAssets = <String>[
-    'fire.wav',
-    'hit.wav',
-    'enemy_attack.wav',
-    'game_over.wav',
-    'siege/armor.wav',
-    'siege/blast.wav',
-    'siege/impact.wav',
-    'siege/shield.wav',
-    'siege/victory.wav',
-    'siege/defeat.wav',
-    'siege/warning.wav',
   ];
 
   final AimService aimService;
@@ -157,6 +257,21 @@ class SiegeGame extends FlameGame {
   final List<_ExplosionSlot> _explosionPool = List<_ExplosionSlot>.generate(
     _explosionPoolSize,
     (_) => _ExplosionSlot(),
+    growable: false,
+  );
+  final List<_TracerSlot> _tracerPool = List<_TracerSlot>.generate(
+    _tracerPoolSize,
+    (_) => _TracerSlot(),
+    growable: false,
+  );
+  final List<_EnemyBoltSlot> _boltPool = List<_EnemyBoltSlot>.generate(
+    _boltPoolSize,
+    (_) => _EnemyBoltSlot(),
+    growable: false,
+  );
+  final List<_SparkSlot> _sparkPool = List<_SparkSlot>.generate(
+    _sparkPoolSize,
+    (_) => _SparkSlot(),
     growable: false,
   );
   final List<int> _drawOrder = List<int>.generate(
@@ -176,6 +291,14 @@ class SiegeGame extends FlameGame {
     ..style = PaintingStyle.stroke
     ..strokeWidth = 4.0
     ..color = const Color(0xCCFFE066);
+  final Paint _tracerPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeCap = StrokeCap.round;
+  final Paint _reloadArcPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 4.0
+    ..strokeCap = StrokeCap.round
+    ..color = const Color(0xFFFACC15);
   final Paint _hpBgPaint = Paint()..color = const Color(0xCC111827);
   final Paint _hpFillPaint = Paint()..color = const Color(0xFF4ADE80);
   final Paint _hpLowPaint = Paint()..color = const Color(0xFFEF4444);
@@ -205,14 +328,16 @@ class SiegeGame extends FlameGame {
 
   final ShipRenderer _shipRenderer = ShipRenderer();
   static const CoverManager _coverManager = CoverManager();
-  final _pools = <String, AudioPool>{};
-  AudioPlayer? _enginePlayer;
-  bool _enginePlaying = false;
   int _lastWarningTick = -1000;
+  int _lastEnemyAudioSyncMs = 0;
+  double _prevAimAngle = 0.0;
   bool _assetsLoaded = false, _closed = false;
   double _muzzleFlashTimer = 0.0;
   double _damageFlashTimer = 0.0;
   double _pulseTime = 0.0;
+  double _enemyMuzzleFlashTimer = 0.0;
+  double _enemyMuzzleX = 0.0, _enemyMuzzleY = 0.0;
+  final math.Random _fxRng = math.Random(1337);
 
   @override
   Color backgroundColor() => const Color(0x00000000);
@@ -223,105 +348,263 @@ class SiegeGame extends FlameGame {
     await Flame.images.loadAll(_imageAssets);
     _crosshairSprite = Sprite(Flame.images.fromCache('crosshair.png'));
     _explosionSprite = Sprite(Flame.images.fromCache('explosion.png'));
+    _prevAimAngle = aimService.myAngle;
     _assetsLoaded = true;
-
-    _loadSounds();
+    sound.preload();
   }
 
-  Future<void> _loadSounds() async {
-    for (final name in _audioAssets) {
-      if (_closed) return;
-      try {
-        final maxPlayers = name == 'fire.wav' ? 4 : 2;
-        final pool = await FlameAudio.createPool(name, maxPlayers: maxPlayers);
-        if (_closed) {
-          await pool.dispose();
-          return;
-        }
-        _pools[name] = pool;
-      } on Object {
-        continue;
-      }
-    }
-  }
-
-  Future<void> _updateEngineAudio() async {
-    if (_closed) return;
-    final bool shouldPlay =
-        Settings.current.sound && !arena.ended && arena.count > 0;
-    if (shouldPlay == _enginePlaying) return;
-    _enginePlaying = shouldPlay;
-    try {
-      if (shouldPlay) {
-        _enginePlayer = await FlameAudio.loop('enemy_move.wav', volume: 0.16);
+  void _syncContinuousAudio(int nowMs) {
+    if (_closed || nowMs - _lastEnemyAudioSyncMs < 180) return;
+    _lastEnemyAudioSyncMs = nowMs;
+    bool hasAir = false;
+    bool hasTank = false;
+    double airMax = 0.0;
+    double tankMax = 0.0;
+    for (final e in _enemyPool) {
+      if (!e.active) continue;
+      if (e.type == EnemyType.tank) {
+        hasTank = true;
+        if (e.progress > tankMax) tankMax = e.progress;
       } else {
-        await _enginePlayer?.stop();
-        await _enginePlayer?.dispose();
-        _enginePlayer = null;
+        hasAir = true;
+        if (e.progress > airMax) airMax = e.progress;
       }
-    } on Object {
-      _enginePlaying = false;
     }
+    sound.updateAmbient(active: !arena.ended);
+    sound.updateEnemyMovementLoops(
+      hasAirShips: !arena.ended && hasAir,
+      hasTanks: !arena.ended && hasTank,
+      closestAirProgress: airMax,
+      closestTankProgress: tankMax,
+    );
   }
 
   @override
   void update(double dt) {
     super.update(dt);
     interpolate?.call();
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
     _pulseTime += dt;
     _muzzleFlashTimer = math.max(0, _muzzleFlashTimer - dt);
     _damageFlashTimer = math.max(0, _damageFlashTimer - dt);
+    _enemyMuzzleFlashTimer = math.max(0, _enemyMuzzleFlashTimer - dt);
+
+    // Track brisk aiming turns for subtle tactical footsteps.
+    final aimDelta = normalizeAngleDiff(aimService.myAngle, _prevAimAngle);
+    _prevAimAngle = aimService.myAngle;
+    if (!arena.ended) {
+      sound.accumulateAimMovement(aimDelta, nowMs);
+    }
+
+    // Complete reloads & decay weapon recoil smoothly.
+    if (weapon.tick(dt, nowMs)) {
+      sound.playSfx('siege/select.wav', volume: 0.65);
+    }
+
     for (final s in _explosionPool) {
       if (s.active) s.update(dt);
     }
-    _updateEngineAudio();
+    for (final t in _tracerPool) {
+      if (t.active) t.update(dt);
+    }
+    for (final b in _boltPool) {
+      if (b.active) b.update(dt);
+    }
+    for (final sp in _sparkPool) {
+      if (sp.active) sp.update(dt);
+    }
+
+    _syncContinuousAudio(nowMs);
     final c = arena.carrier;
     if (c != null &&
         c.pulse - arena.tick <= 60 &&
         c.pulse - arena.tick > 0 &&
         arena.tick - _lastWarningTick >= 90) {
       _lastWarningTick = arena.tick;
-      _playSfx('siege/warning.wav', volume: 0.6);
+      sound.playSfx('siege/warning.wav', volume: 0.6);
     }
   }
 
-  void muzzle() {
-    _muzzleFlashTimer = .11;
-    _playSfx('fire.wav', volume: 0.85);
+  void muzzle({BlasterType? blaster}) {
+    final gun = blaster ?? weapon.blaster;
+    _muzzleFlashTimer = gun.muzzleDuration;
+    sound.playWeaponFire(gun);
+    if (Settings.current.haptic) {
+      HapticFeedback.selectionClick();
+    }
+    // Spawn gun-specific bullet tracer streaks from bottom weapon origin -> crosshair.
+    final double w = size.x;
+    final double h = size.y;
+    if (w > 0 && h > 0) {
+      final startX = w * 0.56;
+      final startY = h * 0.92;
+      final baseEndX = w * 0.5;
+      final baseEndY = h * 0.5;
+      final gunColor = Color(gun.colorArgb);
+      final count = gun.pelletCount;
+      final spreadPx = gun.spreadDegrees * 4.5;
+      for (int i = 0; i < count; i++) {
+        final offsetX = count == 1
+            ? (_fxRng.nextDouble() - 0.5) * spreadPx
+            : ((i / (count - 1)) - 0.5) * spreadPx * 1.8 +
+                (_fxRng.nextDouble() - 0.5) * 10.0;
+        final offsetY = count == 1
+            ? (_fxRng.nextDouble() - 0.5) * spreadPx
+            : (_fxRng.nextDouble() - 0.5) * spreadPx * 0.8;
+        _spawnTracer(
+          x1: startX,
+          y1: startY,
+          x2: baseEndX + offsetX,
+          y2: baseEndY + offsetY,
+          color: gunColor,
+          width: gun.tracerWidth,
+          duration: gun == BlasterType.sniper ? 0.24 : 0.12,
+        );
+      }
+    }
   }
 
   void feedback(String effect, double angle, double pitch) {
     if (_closed) return;
+    final x = projectAngleToScreenX(
+        normalizeAngleDiff(angle, aimService.myAngle), size.x);
+    final y = projectY(pitch - aimService.pitch, size.x, size.y);
+    final visible = x.isFinite && y.isFinite;
+
     if (effect == 'impact') _damageFlashTimer = .25;
-    if (effect == 'kill') {
-      final x = projectAngleToScreenX(
-          normalizeAngleDiff(angle, aimService.myAngle), size.x);
-      final y = projectY(pitch - aimService.pitch, size.x, size.y);
-      if (x.isFinite && y.isFinite) _spawnExplosion(x, y, size.x * .30);
+    if (effect == 'kill' && visible) {
+      _spawnExplosion(x, y, size.x * .30);
+      _spawnSparks(x, y, const Color(0xFFFFA329), count: 8);
+    } else if ((effect == 'hit' || effect == 'armor' || effect == 'break') &&
+        visible) {
+      _spawnSparks(
+        x,
+        y,
+        effect == 'armor' ? const Color(0xFF38BDF8) : const Color(0xFFFACC15),
+        count: effect == 'break' ? 10 : 5,
+      );
     }
-    if (Settings.current.haptic && (effect == 'kill' || effect == 'impact')) {
+
+    if (Settings.current.haptic &&
+        (effect == 'kill' || effect == 'impact' || effect == 'break')) {
       HapticFeedback.lightImpact();
     }
+
     switch (effect) {
+      case 'wave_start':
+        sound.playWaveStart();
+      case 'enemy_fire_drone':
+        sound.playEnemyFire(EnemyType.drone);
+        _spawnEnemyShot(x, y, const Color(0xFFFF5252), 5.0);
+      case 'enemy_fire_tank':
+        sound.playEnemyFire(EnemyType.tank);
+        _spawnEnemyShot(x, y, const Color(0xFFFACC15), 8.5);
+      case 'enemy_fire_carrier':
+        sound.playEnemyFire(EnemyType.carrier);
+        _spawnEnemyShot(x, y, const Color(0xFFE879F9), 11.0);
       case 'armor':
-        _playSfx('siege/armor.wav', volume: 0.72);
+        sound.playImpact(armor: true);
       case 'break':
-        _playSfx('siege/blast.wav', volume: 0.82);
-        _playSfx('hit.wav', volume: 0.65);
+        sound.playSfx('siege/blast.wav', volume: 0.85);
+        sound.playImpact(armor: false);
       case 'kill':
-        _playSfx('siege/blast.wav', volume: 0.80);
-        _playSfx('hit.wav', volume: 0.55);
+        sound.playEnemyDeath();
       case 'impact':
-        _playSfx('enemy_attack.wav', volume: 0.85);
-        _playSfx('siege/impact.wav', volume: 0.60);
+        sound.playPlayerHurt();
+        sound.playSfx('enemy_attack.wav', volume: 0.70);
       case 'shield':
-        _playSfx('siege/shield.wav', volume: 0.78);
+        sound.playShield();
       case 'end':
-        _playSfx(arena.hp > 0 ? 'siege/victory.wav' : 'siege/defeat.wav',
-            volume: 0.85);
-        _playSfx('game_over.wav', volume: arena.hp > 0 ? 0.0 : 0.45);
+        if (arena.hp > 0) {
+          sound.playVictory();
+        } else {
+          sound.playPlayerDeath();
+          sound.playDefeat();
+        }
       default:
-        _playSfx('hit.wav', volume: 0.75);
+        sound.playImpact(armor: false);
+    }
+  }
+
+  void _spawnEnemyShot(double x, double y, Color color, double radius) {
+    if (size.x <= 0 || size.y <= 0) return;
+    final sx = x.isFinite ? x.clamp(-20.0, size.x + 20.0) : size.x * 0.5;
+    final sy = y.isFinite ? y.clamp(-20.0, size.y + 20.0) : size.y * 0.35;
+    _enemyMuzzleX = sx;
+    _enemyMuzzleY = sy;
+    _enemyMuzzleFlashTimer = 0.16;
+    for (int i = 0; i < _boltPool.length; i++) {
+      if (!_boltPool[i].active) {
+        _boltPool[i].reset(
+          startX: sx,
+          startY: sy,
+          endX: size.x * 0.5 + (_fxRng.nextDouble() - 0.5) * 80.0,
+          endY: size.y * 0.96,
+          color: color,
+          radius: radius,
+        );
+        return;
+      }
+    }
+    _boltPool[0].reset(
+      startX: sx,
+      startY: sy,
+      endX: size.x * 0.5,
+      endY: size.y * 0.96,
+      color: color,
+      radius: radius,
+    );
+  }
+
+  void _spawnTracer({
+    required double x1,
+    required double y1,
+    required double x2,
+    required double y2,
+    required Color color,
+    required double width,
+    required double duration,
+  }) {
+    for (int i = 0; i < _tracerPool.length; i++) {
+      if (!_tracerPool[i].active) {
+        _tracerPool[i].reset(
+          x1: x1,
+          y1: y1,
+          x2: x2,
+          y2: y2,
+          color: color,
+          width: width,
+          duration: duration,
+        );
+        return;
+      }
+    }
+    _tracerPool[0].reset(
+      x1: x1,
+      y1: y1,
+      x2: x2,
+      y2: y2,
+      color: color,
+      width: width,
+      duration: duration,
+    );
+  }
+
+  void _spawnSparks(double x, double y, Color color, {int count = 6}) {
+    int spawned = 0;
+    for (int i = 0; i < _sparkPool.length && spawned < count; i++) {
+      if (!_sparkPool[i].active) {
+        final ang = _fxRng.nextDouble() * math.pi * 2;
+        final spd = 90.0 + _fxRng.nextDouble() * 190.0;
+        _sparkPool[i].reset(
+          x: x,
+          y: y,
+          vx: math.cos(ang) * spd,
+          vy: math.sin(ang) * spd,
+          color: color,
+        );
+        spawned++;
+      }
     }
   }
 
@@ -340,18 +623,6 @@ class SiegeGame extends FlameGame {
       }
     }
     _explosionPool[oldest].reset(x: x, y: y, baseSize: baseSize);
-  }
-
-  Future<void> _playSfx(String fileName, {double volume = 0.7}) async {
-    final double scaled = Settings.current.effectiveEffectsVolume * volume;
-    if (_closed || scaled <= 0) return;
-    final pool = _pools[fileName];
-    if (pool == null) return;
-    try {
-      await pool.start(volume: scaled.clamp(0.0, 1.0));
-    } on Object {
-      return;
-    }
   }
 
   @override
@@ -485,7 +756,49 @@ class SiegeGame extends FlameGame {
           (spriteSize * 0.68).clamp(34.0, 120.0), enemy);
     }
 
-    // 4. Draw pooled explosion bursts.
+    // 4. Draw pooled explosion bursts, tracers, enemy bolts, and impact sparks.
+    for (int i = 0; i < _tracerPool.length; i++) {
+      final t = _tracerPool[i];
+      if (!t.active) continue;
+      final p = (t.age / t.duration).clamp(0.0, 1.0);
+      final alpha = ((1.0 - p) * 235).round().clamp(0, 255);
+      _tracerPaint
+        ..strokeWidth = t.width * (1.0 - p * 0.45)
+        ..color = t.color.withAlpha(alpha);
+      canvas.drawLine(Offset(t.x1, t.y1), Offset(t.x2, t.y2), _tracerPaint);
+    }
+
+    if (_enemyMuzzleFlashTimer > 0.0 && !Settings.current.reducedFlash) {
+      final p = (_enemyMuzzleFlashTimer / 0.16).clamp(0.0, 1.0);
+      _icon.color = Color.fromARGB((p * 200).round().clamp(0, 200), 255, 82, 82);
+      canvas.drawCircle(Offset(_enemyMuzzleX, _enemyMuzzleY), 10 + (1 - p) * 18, _icon);
+    }
+
+    for (int i = 0; i < _boltPool.length; i++) {
+      final b = _boltPool[i];
+      if (!b.active) continue;
+      final t = (b.age / b.duration).clamp(0.0, 1.0);
+      final bx = b.startX + (b.endX - b.startX) * t;
+      final by = b.startY + (b.endY - b.startY) * t;
+      final prevT = math.max(0.0, t - 0.14);
+      final px = b.startX + (b.endX - b.startX) * prevT;
+      final py = b.startY + (b.endY - b.startY) * prevT;
+      _tracerPaint
+        ..strokeWidth = b.radius * (0.7 + t * 0.9)
+        ..color = b.color;
+      canvas.drawLine(Offset(px, py), Offset(bx, by), _tracerPaint);
+      _icon.color = const Color(0xFFFFFFFF);
+      canvas.drawCircle(Offset(bx, by), b.radius * 0.45, _icon);
+    }
+
+    for (int i = 0; i < _sparkPool.length; i++) {
+      final sp = _sparkPool[i];
+      if (!sp.active) continue;
+      final p = (sp.age / sp.duration).clamp(0.0, 1.0);
+      _icon.color = sp.color.withAlpha(((1.0 - p) * 255).round().clamp(0, 255));
+      canvas.drawCircle(Offset(sp.x, sp.y), 2.5 + (1.0 - p) * 2.5, _icon);
+    }
+
     final Sprite? expSprite = _explosionSprite;
     if (expSprite != null) {
       for (int i = 0; i < _explosionPool.length; i++) {
@@ -506,24 +819,37 @@ class SiegeGame extends FlameGame {
       }
     }
 
-    // 5. Center crosshair & lock/muzzle indicators.
+    // 5. Center crosshair, recoil kick, gun-colored muzzle flash, and reload arc.
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
     final double cx = w * 0.5;
-    final double cy =
-        h * .5 + (_muzzleFlashTimer > 0 ? 3 * _muzzleFlashTimer / .11 : 0);
+    final double cy = h * .5 - weapon.recoilPixels * 0.55;
     if (locked != null && locked.armored) {
       _armor(canvas, cx, cy + 42, locked.segments);
     }
     final double reticleSize = math.min(w, h) * (locked == null ? .22 : .17);
-    if (_muzzleFlashTimer > 0.0) {
-      final double expand = (1.0 - _muzzleFlashTimer / 0.11) * 18.0;
+    if (_muzzleFlashTimer > 0.0 && !Settings.current.reducedFlash) {
+      final frac = (_muzzleFlashTimer / math.max(0.01, weapon.blaster.muzzleDuration))
+          .clamp(0.0, 1.0);
+      final double expand = (1.0 - frac) * (14.0 + weapon.blaster.recoilKick);
+      _muzzlePaint.color = Color(weapon.blaster.colorArgb)
+          .withAlpha((frac * 215).round().clamp(0, 215));
       canvas.drawCircle(
         Offset(cx, cy),
-        reticleSize * 0.34 + expand,
+        reticleSize * 0.30 + expand,
         _muzzlePaint,
       );
     }
+    if (weapon.reloading) {
+      final prog = weapon.reloadProgress(nowMs);
+      final rect = Rect.fromCircle(
+        center: Offset(cx, cy),
+        radius: reticleSize * 0.48,
+      );
+      canvas.drawArc(
+          rect, -math.pi / 2, prog * math.pi * 2, false, _reloadArcPaint);
+    }
     if (locked != null) {
-      _lockPaint.color = Color(Settings.current.blaster.colorArgb);
+      _lockPaint.color = Color(weapon.blaster.colorArgb);
       canvas.drawCircle(Offset(cx, cy), reticleSize * 0.44, _lockPaint);
       _lockPaint.color = const Color(0xEEFF5252);
     }
@@ -647,20 +973,17 @@ class SiegeGame extends FlameGame {
     canvas.drawPath(_arrowPath, _arrowOutlinePaint);
   }
 
+  void pauseAudio() {
+    sound.pauseLoops();
+  }
+
+  void resumeAudio() {
+    sound.resumeLoops();
+  }
+
   void closeSounds() {
     _closed = true;
-    _enginePlaying = false;
-    try {
-      _enginePlayer?.stop();
-      _enginePlayer?.dispose();
-    } on Object {
-      // Ignore audio teardown failures on background/exit.
-    }
-    _enginePlayer = null;
-    for (final pool in _pools.values) {
-      pool.dispose();
-    }
-    _pools.clear();
+    sound.dispose();
   }
 
   @override

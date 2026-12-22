@@ -39,4 +39,7 @@ flutter:
     - assets/audio/game_over.wav
     - assets/models/siege.json
     - assets/audio/siege/
+    - assets/audio/weapons/
+    - assets/audio/enemy/
+    - assets/audio/sfx/
     - assets/markers/
