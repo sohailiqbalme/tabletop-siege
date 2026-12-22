@@ -100,7 +100,7 @@ class _StartScreenState extends State<StartScreen>
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (ctx) => SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -277,16 +277,20 @@ class _StartScreenState extends State<StartScreen>
                             ),
                           ),
                         ),
-                        const SizedBox(width: 8),
-                        if (_profile != null)
-                          InkWell(
-                            borderRadius: BorderRadius.circular(10),
-                            onTap: () => _push(const DiagnosticsScreen()),
-                            child: SiegeBadge(
-                              label: _profile!.label,
-                              color: SiegeColors.cyan,
+                        if (_profile != null) ...[
+                          const SizedBox(width: 6),
+                          Flexible(
+                            flex: 0,
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(10),
+                              onTap: () => _push(const DiagnosticsScreen()),
+                              child: SiegeBadge(
+                                label: _profile!.label,
+                                color: SiegeColors.cyan,
+                              ),
                             ),
                           ),
+                        ],
                         IconButton(
                           tooltip: muted ? 'Unmute audio' : 'Mute audio',
                           onPressed: _toggleMute,
@@ -408,12 +412,16 @@ class _StartScreenState extends State<StartScreen>
                         minimumSize: const Size.fromHeight(56),
                       ),
                       icon: const Icon(Icons.play_arrow, size: 24),
-                      label: const Text(
-                        'PLAY',
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: 2.2,
+                      label: const FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          'PLAY',
+                          maxLines: 1,
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 2.2,
+                          ),
                         ),
                       ),
                     ),

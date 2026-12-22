@@ -123,12 +123,16 @@ class GameOverScreen extends StatelessWidget {
                     minimumSize: const Size.fromHeight(52),
                   ),
                   icon: const Icon(Icons.replay),
-                  label: const Text(
-                    'RESTART',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 1.8,
+                  label: const FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      'RESTART',
+                      maxLines: 1,
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 1.8,
+                      ),
                     ),
                   ),
                 ),
@@ -140,12 +144,16 @@ class GameOverScreen extends StatelessWidget {
                     minimumSize: const Size.fromHeight(50),
                   ),
                   icon: const Icon(Icons.home),
-                  label: const Text(
-                    'HOME',
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 1.5,
+                  label: const FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      'HOME',
+                      maxLines: 1,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 1.5,
+                      ),
                     ),
                   ),
                 ),

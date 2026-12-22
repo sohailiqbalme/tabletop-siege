@@ -81,25 +81,29 @@ void main() {
         ),
       );
       final sniperFinder = find.text('SNIPER');
-      await tester.scrollUntilVisible(sniperFinder, 150);
+      await tester.ensureVisible(sniperFinder);
+      await tester.pumpAndSettle();
       await tester.tap(sniperFinder);
       await tester.pump();
       final testFire = find.text('TEST FIRE');
       await tester.ensureVisible(testFire);
+      await tester.pumpAndSettle();
       await tester.tap(testFire);
       await tester.pump();
       expect(events, contains(BlasterType.sniper.fireSound));
 
       final equipBtn = find.text('EQUIP SNIPER');
       await tester.ensureVisible(equipBtn);
+      await tester.pumpAndSettle();
       await tester.tap(equipBtn);
       await tester.pump();
       expect(Settings.current.blaster, BlasterType.sniper);
 
       await tester.tap(find.text('OPERATORS'));
-      await tester.pump();
+      await tester.pumpAndSettle();
       final valk = find.text('VALKYRIE');
-      await tester.scrollUntilVisible(valk, 150);
+      await tester.ensureVisible(valk);
+      await tester.pumpAndSettle();
       await tester.tap(valk);
       await tester.pump();
       expect(Settings.current.operatorIndex, 3);

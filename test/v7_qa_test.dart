@@ -192,16 +192,22 @@ void main() {
   });
 
   group('v7 UI polish', () {
-    testWidgets('home shows the three mode cards', (tester) async {
+    testWidgets('home shows commercial menu and opens multiplayer modes',
+        (tester) async {
       await tester.pumpWidget(const MaterialApp(home: StartScreen()));
       await tester.pump(const Duration(milliseconds: 900));
-      expect(find.text('ROOM DUEL 2-4'), findsOneWidget);
-      expect(find.text('TABLETOP DEFENSE'), findsOneWidget);
-      expect(find.text('MARKER AR + TRAINING'), findsOneWidget);
       expect(find.text('PLAY'), findsOneWidget);
-      expect(find.text('Room Duel 2-4'), findsOneWidget);
-      expect(find.text('Join room'), findsOneWidget);
-      expect(find.text('Create room'), findsOneWidget);
+      expect(find.text('MULTIPLAYER'), findsOneWidget);
+      expect(find.text('LOADOUT'), findsOneWidget);
+      expect(find.text('PROFILE'), findsOneWidget);
+      expect(find.text('SETTINGS'), findsOneWidget);
+      expect(find.text('EXIT'), findsOneWidget);
+      await tester.tap(find.text('MULTIPLAYER'));
+      await tester.pumpAndSettle();
+      expect(find.text('ROOM DUEL 2–4'), findsOneWidget);
+      expect(find.text('SQUAD DEFENSE'), findsOneWidget);
+      expect(find.text('JOIN NEARBY ROOM'), findsOneWidget);
+      expect(find.text('MARKER AR ARENA'), findsOneWidget);
     });
 
     testWidgets('duel HUD: TARGET indicator, ammo refill, left-handed swap',
