@@ -21,6 +21,10 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.pose.PoseDetection
+import com.google.mlkit.vision.pose.PoseDetector
+import com.google.mlkit.vision.pose.defaults.PoseDetectorOptions
 import io.flutter.view.TextureRegistry
 import java.nio.ByteBuffer
 import java.util.concurrent.ExecutorService
@@ -56,6 +60,12 @@ class NativeVisionController(
     @Volatile private var registeredIds: Set<Int> = emptySet()
 
     private var lastAnalyzedMs: Long = 0L
+    // ML Kit pose detector (v8 person gate). Created lazily, guarded so a
+    // model/device failure degrades to marker-only instead of crashing.
+    @Volatile private var poseDetector: PoseDetector? = null
+    @Volatile private var poseInFlight: Boolean = false
+    @Volatile private var lastPersons: List<Map<String, Any>> = emptyList()
+    @Volatile private var personDetectionAvailable: Boolean = false
     private var smoothedFps: Double = 0.0
     private var lastFrameEmitMs: Long = 0L
 
@@ -152,6 +162,17 @@ class NativeVisionController(
         }
 
         executor = Executors.newSingleThreadExecutor()
+        try {
+            poseDetector = PoseDetection.getClient(
+                PoseDetectorOptions.Builder()
+                    .setDetectorMode(PoseDetectorOptions.STREAM_MODE)
+                    .build()
+            )
+            personDetectionAvailable = true
+        } catch (_: Throwable) {
+            poseDetector = null
+            personDetectionAvailable = false
+        }
         lifecycleRegistry.currentState = Lifecycle.State.STARTED
 
         val future = ProcessCameraProvider.getInstance(activity)
@@ -307,27 +328,129 @@ class NativeVisionController(
                 i += 14
             }
 
-            val payload = mapOf(
-                "frameW" to w,
-                "frameH" to h,
-                "rotationDeg" to rot,
-                "analysisMs" to elapsedMs,
-                "fps" to smoothedFps,
-                "nativeAvailable" to (handle != 0L),
-                "markers" to markers,
-                "timestampMs" to now,
-            )
-
-            mainHandler.post {
-                if (running) {
-                    eventSink?.success(payload)
+            fun emit() {
+                val payload = mapOf(
+                    "frameW" to w,
+                    "frameH" to h,
+                    "rotationDeg" to rot,
+                    "analysisMs" to elapsedMs,
+                    "fps" to smoothedFps,
+                    "nativeAvailable" to (handle != 0L),
+                    "markers" to markers,
+                    "persons" to lastPersons,
+                    "personDetectionAvailable" to personDetectionAvailable,
+                    "timestampMs" to now,
+                )
+                mainHandler.post {
+                    if (running) {
+                        eventSink?.success(payload)
+                    }
                 }
             }
+
+            // ML Kit pose detection on the same frame. The ImageProxy must
+            // stay open until ML Kit finishes, so emit+close happen in the
+            // completion listener. One detection in flight at a time; if
+            // busy, emit with the last known persons (Dart smooths 500ms).
+            val detector = poseDetector
+            val mediaImage = try { image.image } catch (_: Throwable) { null }
+            if (detector != null && mediaImage != null && !poseInFlight) {
+                poseInFlight = true
+                try {
+                    val input = InputImage.fromMediaImage(mediaImage, rot)
+                    detector.process(input)
+                        .addOnSuccessListener { pose ->
+                            try {
+                                lastPersons = poseToPersons(pose, w, h, rot)
+                            } catch (_: Throwable) {
+                            }
+                        }
+                        .addOnFailureListener {
+                            // Keep last persons; Dart smoothing expires them.
+                        }
+                        .addOnCompleteListener {
+                            poseInFlight = false
+                            try { emit() } catch (_: Throwable) {}
+                            try { image.close() } catch (_: Throwable) {}
+                        }
+                    return
+                } catch (_: Throwable) {
+                    poseInFlight = false
+                }
+            }
+            emit()
         } catch (_: Throwable) {
             // Never crash analyzer thread on malformed camera frames.
         } finally {
-            image.close()
+            // Closed here only when ML Kit did not take ownership above
+            // (the async path returns before reaching this finally via
+            // the completion listener closing the image; double-close is
+            // guarded by CameraX, but avoid it by checking poseInFlight).
+            if (!poseInFlight) {
+                try { image.close() } catch (_: Throwable) {}
+            }
         }
+    }
+
+    /**
+     * Converts an ML Kit pose to display-normalized person boxes.
+     * Landmarks arrive in upright (rotated) image coordinates; normalize
+     * by the upright dimensions so Dart can use them directly on screen.
+     */
+    private fun poseToPersons(
+        pose: com.google.mlkit.vision.pose.Pose,
+        w: Int,
+        h: Int,
+        rot: Int,
+    ): List<Map<String, Any>> {
+        val uprightW = if (rot == 90 || rot == 270) h.toDouble() else w.toDouble()
+        val uprightH = if (rot == 90 || rot == 270) w.toDouble() else h.toDouble()
+        if (uprightW <= 0 || uprightH <= 0) return emptyList()
+        val landmarks = pose.allPoseLandmarks.filter {
+            it.inFrameLikelihood > 0.5f
+        }
+        // Need a real body: at least shoulders/hips visible.
+        if (landmarks.size < 6) return emptyList()
+        var minX = Double.MAX_VALUE
+        var minY = Double.MAX_VALUE
+        var maxX = -Double.MAX_VALUE
+        var maxY = -Double.MAX_VALUE
+        var confSum = 0.0
+        for (lm in landmarks) {
+            val x = lm.position.x / uprightW
+            val y = lm.position.y / uprightH
+            if (x < minX) minX = x
+            if (y < minY) minY = y
+            if (x > maxX) maxX = x
+            if (y > maxY) maxY = y
+            confSum += lm.inFrameLikelihood
+        }
+        // Expand a little: landmarks sit inside the body silhouette.
+        val padX = 0.06
+        val padY = 0.05
+        val headTypes = setOf(
+            com.google.mlkit.vision.pose.PoseLandmark.NOSE,
+            com.google.mlkit.vision.pose.PoseLandmark.LEFT_EYE,
+            com.google.mlkit.vision.pose.PoseLandmark.RIGHT_EYE,
+            com.google.mlkit.vision.pose.PoseLandmark.LEFT_EAR,
+            com.google.mlkit.vision.pose.PoseLandmark.RIGHT_EAR,
+        )
+        val head = landmarks.filter { it.landmarkType in headTypes }
+        val headX = if (head.isEmpty()) -1.0
+            else head.map { it.position.x / uprightW }.average()
+        val headY = if (head.isEmpty()) -1.0
+            else head.map { it.position.y / uprightH }.average()
+        return listOf(
+            mapOf(
+                "left" to (minX - padX).coerceIn(0.0, 1.0),
+                "top" to (minY - padY).coerceIn(0.0, 1.0),
+                "right" to (maxX + padX).coerceIn(0.0, 1.0),
+                "bottom" to (maxY + padY).coerceIn(0.0, 1.0),
+                "headX" to headX,
+                "headY" to headY,
+                "confidence" to (confSum / landmarks.size),
+            )
+        )
     }
 
     fun stopCamera() {
@@ -354,6 +477,10 @@ class NativeVisionController(
                 }
             }
         }
+        try { poseDetector?.close() } catch (_: Throwable) {}
+        poseDetector = null
+        poseInFlight = false
+        lastPersons = emptyList()
         lastAnalyzedMs = 0L
         lastFrameEmitMs = 0L
         smoothedFps = 0.0
